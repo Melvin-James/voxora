@@ -1,70 +1,58 @@
 # Voxora Architecture Overview
 
-This document provides a concise starting point for understanding the system architecture of **Voxora**.
+This document summarizes the scaffolded architecture and settled baseline decisions for **Voxora**.
 
-For the authoritative engineering baseline, non-functional requirements, and open architectural decisions, see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
+For the authoritative engineering baseline, non-functional requirements, and remaining open decisions, see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
 
 ## Architecture Overview
 
-Voxora is built as a TypeScript full-stack web application with clear separation between client and server responsibilities:
+Voxora is structured as a TypeScript full-stack web application with explicit client/server boundaries:
 
-- **Frontend:** A React + TypeScript single-page application (SPA) built with Vite and hosted on **Vercel**.
-- **Backend:** A Node.js + Express + Socket.IO server deployed as a single modular monolith service on **Render**.
-- **Primary Durable Database:** **MongoDB Atlas** for durable domain data.
-- **In-Memory Coordination & Ephemeral Store:** A **managed Redis-compatible service** for atomic vote acceptance/aggregation, background job/stream coordination, rate limiting, and ephemeral state.
-- **Background Workers:** Asynchronous job/worker processing for durable, idempotent persistence of aggregated or queued operations to MongoDB.
-
-All client-to-server communication occurs over HTTPS and authenticated WebSockets (`WSS`).
+- **Frontend (`frontend/`):** React + TypeScript SPA built with Vite, styled with **Tailwind CSS** ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and **Radix UI** primitives ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)), managed via Redux Toolkit and RTK Query, and planned for deployment on **Vercel**.
+- **Backend (`backend/`):** Node.js + Express + Socket.IO modular monolith server, planned for deployment on **Render**.
+- **Primary Durable Database:** **MongoDB Atlas** accessed through **Mongoose** ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
+- **Redis & Background Jobs:** Managed Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
 
 ## Modular Monolith Approach
 
-The backend uses a **modular monolith** architecture rather than premature microservices:
+The backend uses a **modular monolith** architecture:
 
-- Keeps deployment, testing, observability, and operational complexity aligned with the initial hosting footprint (one Render service, Vercel SPA, MongoDB Atlas, and managed Redis).
-- Enforces clean domain boundaries across modules (`auth`, `users`, `rooms`, `polls`, `votes`, `chat`, and `notifications`) so features remain isolated and maintainable.
-- Separates transport, business rules, and persistence inside each module:
-  - **Routes** map HTTP endpoints to middleware and controllers.
-  - **Controllers and Socket handlers** stay thin and delegate work to services.
-  - **Services / use cases** own business logic and orchestration.
-  - **Repositories and models** encapsulate MongoDB access and constraints.
-  - **Validators** enforce schema validation at system boundaries.
+- Keeps transport, business rules, and persistence separated cleanly while matching the initial single-service Render deployment model.
+- Current scaffold layout under `backend/src/`:
+  - `config/env.ts` — Zod-validated startup configuration.
+  - `common/` — HTTP status constants, typed `AppError` hierarchy, standardized `sendSuccess`/`sendError` response helpers, and shared API types.
+  - `database/mongodb/` & `database/redis/` — Mongoose and `node-redis` connection lifecycle and readiness probe modules.
+  - `infrastructure/` — Pino structured logger, BullMQ `node-redis` queue integration, and Socket.IO server boundary.
+  - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler.
+  - `modules/health/` — Liveness (`GET /api/v1/health`) and dependency readiness (`GET /api/v1/health/ready`) endpoints.
+  - `app.ts` & `server.ts` — Separates Express app creation (testable directly via Supertest) from HTTP/Socket.IO server startup and graceful shutdown.
+
+Domain feature modules (`auth`, `users`, `rooms`, `polls`, `votes`, `chat`, `notifications`) have not been implemented yet and will be added on dedicated feature branches.
 
 ## Frontend / Backend Separation
 
-- The **frontend** (`frontend/`) handles presentation, Atomic Design UI composition, client-side routing, form UX, optimistic state reconciliation, and local/cached state management via Redux Toolkit and RTK Query.
-- The **backend** (`backend/`) is the sole authority for identity, authentication, authorization, validation, vote uniqueness, poll lifecycle rules, durable persistence, and room-scoped broadcasting.
-- Because the frontend and backend may operate across different Vercel and Render domains, cross-origin configuration requires an explicit CORS allowlist, credentialed requests, secure cookie attributes, and CSRF protection for cookie-authenticated state-changing endpoints.
+- **Frontend (`frontend/src/`):** Organized with Atomic Design UI layers (`components/atoms`, `molecules`, `organisms`, `templates`), `layouts/`, lazy-loaded `pages/`, `app/` (`config`, `providers`, `router`, `store`), `services/api/` (RTK Query `baseApi`), and `services/socket/` (Socket.IO Client boundary with `autoConnect: false`).
+- **Backend (`backend/src/`):** Owns configuration validation, security headers (`helmet`), explicit CORS allowlisting (`credentials: true`), dependency readiness probes, and future authentication, authorization, and persistence rules.
+- Cross-origin auth/CSRF mechanics and vote acknowledgement/durability boundaries are documented at baseline level in [ADR 0008](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md) and [ADR 0009](./ADR/0009-vote-acknowledgement-and-durability-strategy.md) and require final approval before implementing those features.
 
-## Main Architectural Components
+## Testing Foundations
 
-1. **Client Application (React + TypeScript):**
-   - Atomic Design component hierarchy (`atoms`, `molecules`, `organisms`, `templates`) and domain feature modules.
-   - RTK Query for server-owned state; Redux slices for shared client state; Socket.IO Client for real-time updates.
-2. **Backend HTTP API & Socket.IO Server (Node.js + Express + Socket.IO):**
-   - Versioned REST API (`/api/v1`) and authenticated WebSocket gateway with centralized error handling, Zod validation, Helmet security headers, rate limiting, and structured Pino logging.
-3. **MongoDB Atlas:**
-   - System of record for durable entities (users, hashed refresh sessions, rooms, memberships, polls, durable votes, messages, notification preferences, and optional audit logs).
-4. **Managed Redis & Background Jobs:**
-   - Fast atomic vote deduplication and temporary live counters, durable queue/stream event recording, ephemeral typing/presence state, rate-limit tracking, and background persistence workers.
+- **Backend ([ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md)):** Vitest + Supertest (`backend/tests/unit/`, `backend/tests/integration/`), verifying env validation, centralized error handling, and health/readiness endpoints without requiring live external databases.
+- **Frontend ([ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md)):** Vitest + React Testing Library + MSW (`msw/node` + `msw/http`), plus Playwright configuration and smoke test (`frontend/tests/e2e/`).
 
-## Data Flow Overview
-
-- **Standard HTTP Requests:** The frontend sends requests (managed via RTK Query where appropriate) to `/api/v1` routes. Middleware handles CORS, rate limits, authentication, and Zod validation; thin controllers delegate to services and repositories backed by MongoDB Atlas, returning standardized response envelopes.
-- **High-Concurrency Voting:** When a participant submits a vote, the backend authenticates and authorizes room membership and poll state, atomically validates single-vote eligibility and increments live aggregate state in Redis, records a recoverable vote event according to the finalized durability contract before acknowledging, broadcasts aggregate updates to authorized room members, and asynchronously persists durable vote data to MongoDB idempotently via background workers.
-- **Real-Time Chat:** Chat messages are validated and authorized on the server, persisted durably in MongoDB (with idempotency/correlation support to prevent duplicate writes on retries), broadcast only to authorized room members, and retrieved historically via cursor pagination.
-
-## Real-Time Communication Overview
-
-- Socket.IO provides low-latency, room-scoped real-time delivery for poll results, chat messages, edits/deletions, typing indicators, and ephemeral presence.
-- Socket handshakes are authenticated, every event payload is validated, and room actions require server-side membership and role authorization.
-- Socket.IO is strictly a transport layer—not a substitute for durable persistence or an uncontrolled second source of client state. Clients reconcile socket events with RTK Query caches and Redux state and recover authoritative state upon reconnection.
-
-## Related Documentation & Open Decisions
-
-Detailed implementation choices listed in Section 22 of [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md)—such as ODM/driver choice, Redis client and queue mechanism, exact vote durability contract, cookie/CSRF strategy, and styling library—must be documented explicitly as [Architecture Decision Records](./ADR/README.md) before implementing the related features.
+## Related Documentation & ADRs
 
 - [Project & Engineering Specification](./PROJECT_SPECIFICATION.md)
 - [Database Design](./DATABASE_DESIGN.md)
 - [API Documentation](./API_DOCUMENTATION.md)
 - [Socket.IO Events](./SOCKET_EVENTS.md)
 - [Architecture Decision Records (ADRs)](./ADR/README.md)
+  - [ADR 0001 — Mongoose](./ADR/0001-mongodb-access-layer-mongoose.md)
+  - [ADR 0002 — node-redis](./ADR/0002-redis-client-node-redis.md)
+  - [ADR 0003 — BullMQ](./ADR/0003-background-job-processing-bullmq.md)
+  - [ADR 0004 — Tailwind CSS](./ADR/0004-frontend-styling-tailwind-css.md)
+  - [ADR 0005 — Radix UI](./ADR/0005-accessible-component-primitives-radix-ui.md)
+  - [ADR 0006 — Backend Testing](./ADR/0006-backend-testing-vitest-supertest.md)
+  - [ADR 0007 — Frontend Testing](./ADR/0007-frontend-testing-vitest-rtl-msw.md)
+  - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
+  - [ADR 0009 — Vote Durability Strategy](./ADR/0009-vote-acknowledgement-and-durability-strategy.md)
