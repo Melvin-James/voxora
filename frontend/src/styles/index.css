@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@theme {
+  --color-brand: var(--voxora-primary);
+  --color-brand-hover: var(--voxora-primary-hover);
+  --color-accent: var(--voxora-secondary);
+  --color-canvas: var(--voxora-background);
+  --color-surface: var(--voxora-surface);
+  --color-ink: var(--voxora-text);
+  --color-ink-muted: var(--voxora-muted-text);
+  --color-line: var(--voxora-border);
+  --color-success: var(--voxora-success);
+  --color-warning: var(--voxora-warning);
+  --color-danger: var(--voxora-danger);
+  --radius-control: var(--voxora-radius-control);
+  --radius-card: var(--voxora-radius-card);
+}
+
+@layer base {
+  html {
+    font-family:
+      'Inter',
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      'Segoe UI',
+      sans-serif;
+    background-color: var(--voxora-background);
+    color: var(--voxora-text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--voxora-primary);
+    outline-offset: 2px;
+  }
+}
