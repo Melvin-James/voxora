@@ -1152,17 +1152,19 @@ A feature is complete only when applicable items below are satisfied:
 This document establishes standards, but it intentionally does not pretend every implementation detail is already decided. Create explicit architecture notes/ADRs for decisions such as:
 
 1. Final product name, domain, logo, and visual identity.
-2. Final frontend styling/component library.
-3. Mongoose versus native MongoDB driver.
-4. Redis provider/client and queue/stream approach.
-5. Exact vote durability and acknowledgement contract.
+2. Final frontend styling/component library. **Partially decided:** Tailwind CSS ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and Radix UI ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)) are accepted; icon library and final visual identity remain pending.
+3. Mongoose versus native MongoDB driver. **Decided:** Mongoose ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
+4. Redis provider/client and queue/stream approach. **Partially decided:** `node-redis` ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and BullMQ ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)) are accepted; managed Redis provider selection and persistence SLA remain pending.
+5. Exact vote durability and acknowledgement contract. **Baseline defined, final contract pending:** See [ADR 0009](./ADR/0009-vote-acknowledgement-and-durability-strategy.md).
 6. Poll vote-change and anonymous-voting rules.
 7. Room privacy, invitations, roles, and moderation rules.
-8. JWT cookie strategy and CSRF mechanism for the actual Vercel/Render domains.
+8. JWT cookie strategy and CSRF mechanism for the actual Vercel/Render domains. **Baseline defined, final parameters pending:** See [ADR 0008](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md).
 9. Chat deletion/retention policy.
 10. Error tracking and metrics provider.
 11. CI deployment gates and rollback process.
 12. Load-test targets and what “thousands of users” means for this application.
+
+Testing stacks are also documented in [ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md) (Vitest + Supertest) and [ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md) (Vitest + React Testing Library + MSW + Playwright).
 
 For significant choices, create a short Architecture Decision Record (ADR) containing:
 - Context/problem.

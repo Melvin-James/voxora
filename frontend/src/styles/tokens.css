@@ -1,0 +1,15 @@
+:root {
+  --voxora-primary: #5b5ce2;
+  --voxora-primary-hover: #494ac7;
+  --voxora-secondary: #16a6a1;
+  --voxora-background: #f7f8fc;
+  --voxora-surface: #ffffff;
+  --voxora-text: #171923;
+  --voxora-muted-text: #697386;
+  --voxora-border: #e5e8f0;
+  --voxora-success: #16845b;
+  --voxora-warning: #c98216;
+  --voxora-danger: #d64545;
+  --voxora-radius-control: 0.5rem;
+  --voxora-radius-card: 0.75rem;
+}

@@ -8,7 +8,7 @@ For the complete engineering baseline, standards, and architectural constraints,
 
 ## Overview
 
-Voxora combines live audience-polling workflows with room-based group chat in a responsive, full-stack TypeScript application. The repository is structured with separate frontend and backend applications backed by MongoDB Atlas and a managed Redis-compatible service.
+Voxora combines live audience-polling workflows with room-based group chat in a responsive, full-stack TypeScript application. The repository contains separate `frontend/` and `backend/` applications backed by MongoDB Atlas and a managed Redis-compatible service.
 
 ## Core Planned Features
 
@@ -24,27 +24,34 @@ Voxora combines live audience-polling workflows with room-based group chat in a 
 ## Technology Stack
 
 - **Language:** TypeScript (strict mode across frontend and backend)
-- **Frontend:** React, Vite, React Router, Redux Toolkit, RTK Query, Socket.IO Client, React Hook Form, Zod
-- **Backend:** Node.js LTS, Express, Socket.IO, MongoDB Atlas (Mongoose or native MongoDB driver — pending decision), managed Redis (`ioredis` or `node-redis`, with queue/stream coordination — pending decision), Zod, Pino, Helmet
-- **Testing & Quality:** Vitest (or Jest for backend — pending decision), React Testing Library, MSW, Supertest, Playwright, k6, ESLint, Prettier
-- **Infrastructure & Deployment:** Vercel (frontend), Render (backend), MongoDB Atlas, managed Redis, GitHub Actions, OpenAPI
+- **Frontend:** React, Vite, React Router, Tailwind CSS, Radix UI, Redux Toolkit, RTK Query, Socket.IO Client, React Hook Form, Zod
+- **Backend:** Node.js LTS, Express, Socket.IO, MongoDB Atlas (Mongoose), managed Redis (`node-redis`), BullMQ, Zod, Pino, Helmet, CORS
+- **Testing & Quality:** Vitest, React Testing Library, MSW, Supertest, Playwright, k6 (planned for load testing), ESLint, Prettier
+- **Infrastructure & Deployment (Planned):** Vercel (frontend), Render (backend), MongoDB Atlas, managed Redis, GitHub Actions, OpenAPI
 
 ## Repository Structure
 
 ```text
 voxora/
-├── frontend/               # React + TypeScript client application (planned)
+├── frontend/               # React + TypeScript + Vite SPA scaffold
+│   ├── src/                # Atomic Design components, store, router, API & socket boundaries
+│   ├── tests/              # Vitest + RTL + MSW tests and Playwright smoke test
+│   ├── .env.example
+│   ├── package.json
 │   └── README.md
-├── backend/                # Node.js + Express + Socket.IO server (planned)
+├── backend/                # Node.js + Express + Socket.IO modular monolith scaffold
+│   ├── src/                # Config, database/Redis, queue, socket, middleware, health module
+│   ├── tests/              # Vitest unit tests and Supertest integration tests
+│   ├── .env.example
+│   ├── package.json
 │   └── README.md
-├── docs/                   # Engineering specification and foundational docs
+├── docs/                   # Engineering specification, docs, and ADRs
 │   ├── PROJECT_SPECIFICATION.md
 │   ├── ARCHITECTURE.md
 │   ├── DATABASE_DESIGN.md
 │   ├── API_DOCUMENTATION.md
 │   ├── SOCKET_EVENTS.md
-│   └── ADR/
-│       └── README.md
+│   └── ADR/                # Architecture Decision Records (0001–0009)
 ├── .github/
 │   └── workflows/          # CI/CD workflows (pending)
 ├── .gitignore
@@ -53,21 +60,35 @@ voxora/
 
 ## Local Development Setup
 
-**Status: Pending.**
+Prerequisites: Node.js `>=22.12.0` and npm `>=10`.
 
-Frontend and backend applications have not been scaffolded yet. Local setup instructions, package scripts, and tooling prerequisites will be documented here once project initialization for each application begins.
+1. **Backend:**
+   ```bash
+   cd backend
+   npm install
+   cp .env.example .env
+   npm run dev
+   ```
+2. **Frontend:**
+   ```bash
+   cd frontend
+   npm install
+   cp .env.example .env
+   npm run dev
+   ```
+
+See [backend/README.md](backend/README.md) and [frontend/README.md](frontend/README.md) for full script and variable details.
 
 ## Testing
 
-**Status: Pending.**
+Unit, integration, type-check, lint, and build verification can be run independently in each application:
 
-Testing commands and execution instructions will be documented here once the frontend, backend, E2E, and load-testing harnesses are initialized. Planned test coverage spans unit, repository, HTTP/Socket.IO integration, MSW component, Playwright E2E, and k6 load tests.
+- **Backend (`backend/`):** `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, `npm run build`
+- **Frontend (`frontend/`):** `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, `npm run build`, `npm run test:e2e` (Playwright smoke tests require browser binaries where supported)
 
 ## Environment Configuration
 
-**Status: Pending.**
-
-Environment variable templates (`.env.example`) for local development, test, and production environments will be documented here during application setup. Secret values must never be committed to version control.
+Template files are provided at [frontend/.env.example](frontend/.env.example) and [backend/.env.example](backend/.env.example) with safe placeholders only. Never commit `.env` files, credentials, or secrets, and never expose backend secrets via `VITE_*` variables.
 
 ## Documentation
 
