@@ -8,9 +8,9 @@ For full persistence requirements, voting durability warnings, and open decision
 
 **MongoDB Atlas** serves as the durable system of record, accessed via **Mongoose** ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
 
-- **Scaffolded Module:** `backend/src/database/mongodb/mongooseClient.ts`
-  - Encapsulates `connectMongoDB`, `disconnectMongoDB`, and `getMongoHealthStatus`.
-  - Sets `strictQuery: true` and uses explicit connection/shutdown lifecycle hooks in `backend/src/server.ts`.
+- **Bootstrap Module:** `backend/src/database/mongodb/mongooseClient.ts`
+  - Encapsulates `connectMongoDB`, `disconnectMongoDB`, and `getMongoHealthStatus`, plus connection lifecycle logging (`connected`, `disconnected`, `reconnected`, `error`).
+  - Sets `strictQuery: true` and fails startup clearly in `backend/src/server.ts` whenever a required or configured MongoDB connection fails.
   - `getMongoHealthStatus` distinguishes `'not_configured'`, `'down'`, and `'up'` by verifying `mongoose.connection.readyState === 1` and executing `admin().ping()` rather than assuming connectivity.
 - **Planned Durable Responsibilities:** Users and hashed credentials, hashed refresh sessions/tokens, rooms and memberships/roles, polls, durable vote records, chat messages, notification preferences, and optional audit logs.
 

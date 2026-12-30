@@ -8,12 +8,14 @@ For complete API standards and security rules, see [PROJECT_SPECIFICATION.md](./
 
 - **Versioning & Prefix:** All HTTP endpoints are mounted under `/api/v1`.
 - **Middleware Stack (`backend/src/app.ts`):**
+  - Disabled `X-Powered-By` and configurable `trust proxy` (`TRUST_PROXY`).
   - Security headers via `helmet`.
   - Explicit CORS allowlist (`CORS_ORIGIN`, rejecting wildcard `*`) with `credentials: true`.
   - Bounded request body parsing (`100kb` JSON and URL-encoded limits).
   - Structured HTTP request logging via `pino-http` with `x-request-id` correlation headers (`backend/src/middleware/requestLogger.ts`).
+  - Reusable Zod request validation (`backend/src/common/validation/validateRequest.ts`) storing parsed DTOs on `res.locals.validated`.
   - Centralized 404 forwarding (`notFoundHandler`) and centralized error formatting (`errorHandler`).
-- **Validation:** Untrusted inputs and startup configuration are validated with Zod.
+- **Validation & DTOs:** Untrusted inputs (`body`, `params`, `query`) and startup configuration are validated with Zod; controllers consume validated Request DTOs and return explicit Response DTOs (`ApiSuccessResponseDto<T>`, `ApiErrorResponseDto`, `HealthLivenessResponseDto`, `HealthReadinessResponseDto`).
 - **Data Exposure:** Production mode suppresses unexpected internal error details and stack traces in API responses.
 
 ## Authentication & Authorization Overview
@@ -51,13 +53,13 @@ Error response shape:
 
 `error.details` is omitted in production for internal `5xx` errors (`backend/src/middleware/errorHandler.ts`).
 
-## Established Scaffold Endpoints
+## Established Bootstrap Endpoints
 
-### `GET /api/v1/health`
+### `GET /api/v1/health` and `GET /api/v1/health/live`
 
-- **Purpose:** Application liveness probe confirming the Express server is running.
+- **Purpose:** Application liveness probes confirming the Express process is running (`/api/v1/health` is preserved for existing client compatibility alongside `/api/v1/health/live`). Does not fail when MongoDB or Redis is unavailable.
 - **Status Codes:** `200 OK`
-- **Response `data`:** `{ status: "ok", service, environment, uptimeSeconds, timestamp }`
+- **Response `data` (`HealthLivenessResponseDto`):** `{ status: "ok", service, environment, uptimeSeconds, timestamp }`
 
 ### `GET /api/v1/health/ready`
 

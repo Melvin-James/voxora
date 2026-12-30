@@ -1,33 +1,53 @@
-import type { HealthDependencies, LivenessPayload, ReadinessPayload } from './health.types.js';
+import type { DependencyStatus } from '../../common/types/api.js';
+import type {
+  HealthCheckDependencies,
+  HealthServiceContract,
+  LivenessCheckResult,
+  ReadinessCheckResult,
+} from './health.types.js';
 
-export function getLivenessStatus(serviceName: string, environment: string): LivenessPayload {
-  return {
-    status: 'ok',
-    service: serviceName,
-    environment,
-    uptimeSeconds: Math.floor(process.uptime()),
-    timestamp: new Date().toISOString(),
-  };
+async function runHealthProbe(probe: () => Promise<DependencyStatus>): Promise<DependencyStatus> {
+  try {
+    return await probe();
+  } catch (error) {
+    return {
+      status: 'down',
+      detail: error instanceof Error ? error.message : 'Dependency health check failed',
+    };
+  }
 }
 
-export async function getReadinessStatus(
-  deps: HealthDependencies,
-): Promise<{ isReady: boolean; payload: ReadinessPayload }> {
-  const [mongodb, redis] = await Promise.all([deps.checkMongoHealth(), deps.checkRedisHealth()]);
+export class HealthService implements HealthServiceContract {
+  constructor(private readonly deps: HealthCheckDependencies) {}
 
-  const isReady = mongodb.status === 'up' && redis.status === 'up';
+  public getLivenessStatus(): LivenessCheckResult {
+    return {
+      status: 'ok',
+      service: this.deps.serviceName,
+      environment: this.deps.environment,
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+    };
+  }
 
-  return {
-    isReady,
-    payload: {
+  public async getReadinessStatus(): Promise<ReadinessCheckResult> {
+    const [mongodb, redis] = await Promise.all([
+      runHealthProbe(this.deps.checkMongoHealth),
+      runHealthProbe(this.deps.checkRedisHealth),
+    ]);
+
+    const isReady = mongodb.status === 'up' && redis.status === 'up';
+
+    return {
+      isReady,
       status: isReady ? 'ready' : 'not_ready',
-      service: deps.serviceName,
-      environment: deps.environment,
+      service: this.deps.serviceName,
+      environment: this.deps.environment,
       timestamp: new Date().toISOString(),
       dependencies: {
         mongodb,
         redis,
       },
-    },
-  };
+    };
+  }
 }

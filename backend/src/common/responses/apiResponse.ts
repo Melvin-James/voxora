@@ -1,12 +1,12 @@
 import type { Response } from 'express';
 import { HTTP_STATUS, type HttpStatusCode } from '../constants/httpStatus.js';
-import type { ApiErrorBody, ApiSuccessBody } from '../types/api.js';
+import type { ApiErrorResponseDto, ApiSuccessResponseDto } from '../types/api.js';
 
-export interface SuccessResponseOptions<T> {
+export interface SuccessResponseOptions<T, TMeta = Record<string, unknown>> {
   statusCode?: HttpStatusCode;
   message: string;
   data: T;
-  meta?: Record<string, unknown>;
+  meta?: TMeta;
 }
 
 export interface ErrorResponseOptions {
@@ -16,8 +16,11 @@ export interface ErrorResponseOptions {
   details?: unknown;
 }
 
-export function sendSuccess<T>(res: Response, options: SuccessResponseOptions<T>): Response {
-  const body: ApiSuccessBody<T> = {
+export function sendSuccess<T, TMeta = Record<string, unknown>>(
+  res: Response,
+  options: SuccessResponseOptions<T, TMeta>,
+): Response {
+  const body: ApiSuccessResponseDto<T, TMeta> = {
     success: true,
     message: options.message,
     data: options.data,
@@ -28,7 +31,7 @@ export function sendSuccess<T>(res: Response, options: SuccessResponseOptions<T>
 }
 
 export function sendError(res: Response, options: ErrorResponseOptions): Response {
-  const body: ApiErrorBody = {
+  const body: ApiErrorResponseDto = {
     success: false,
     message: options.message,
     error: {

@@ -1,6 +1,10 @@
-import { createServer } from 'node:http';
+import { realpathSync } from 'node:fs';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Express } from 'express';
 import { createApp } from './app.js';
-import { validateEnv } from './config/env.js';
+import { validateEnv, type AppEnv } from './config/env.js';
 import {
   connectMongoDB,
   disconnectMongoDB,
@@ -12,122 +16,283 @@ import {
   getRedisHealthStatus,
   type VoxoraRedisClient,
 } from './database/redis/redisClient.js';
-import { createLogger } from './infrastructure/logger/logger.js';
+import { createLogger, type AppLogger } from './infrastructure/logger/logger.js';
 import { closeBullMQQueues, configureBullMQRedisFactory } from './infrastructure/queue/bullmq.js';
-import { createSocketServer } from './infrastructure/socket/socketServer.js';
+import {
+  createSocketServer,
+  type VoxoraSocketServer,
+} from './infrastructure/socket/socketServer.js';
 
-async function bootstrap(): Promise<void> {
-  const env = validateEnv(process.env);
-  const logger = createLogger({
+export interface ServerDependencies {
+  validateEnv: typeof validateEnv;
+  createLogger: typeof createLogger;
+  connectMongoDB: typeof connectMongoDB;
+  disconnectMongoDB: typeof disconnectMongoDB;
+  getMongoHealthStatus: typeof getMongoHealthStatus;
+  connectRedis: typeof connectRedis;
+  disconnectRedis: typeof disconnectRedis;
+  getRedisHealthStatus: typeof getRedisHealthStatus;
+  configureBullMQRedisFactory: typeof configureBullMQRedisFactory;
+  closeBullMQQueues: typeof closeBullMQQueues;
+  createApp: typeof createApp;
+  createSocketServer: typeof createSocketServer;
+  createHttpServer: (app: Express) => HttpServer;
+}
+
+const defaultDependencies: ServerDependencies = {
+  validateEnv,
+  createLogger,
+  connectMongoDB,
+  disconnectMongoDB,
+  getMongoHealthStatus,
+  connectRedis,
+  disconnectRedis,
+  getRedisHealthStatus,
+  configureBullMQRedisFactory,
+  closeBullMQQueues,
+  createApp,
+  createSocketServer,
+  createHttpServer: (app: Express) => createServer(app),
+};
+
+export interface StartServerOptions {
+  rawEnv?: Record<string, string | undefined>;
+  deps?: Partial<ServerDependencies>;
+  registerSignalHandlers?: boolean;
+  exitProcess?: (code: number) => void;
+}
+
+export interface StartedServer {
+  env: AppEnv;
+  logger: AppLogger;
+  app: Express;
+  httpServer: HttpServer;
+  io: VoxoraSocketServer;
+  shutdown: (signal?: NodeJS.Signals) => Promise<void>;
+}
+
+function closeSocketServer(io: VoxoraSocketServer): Promise<void> {
+  return new Promise<void>((resolveClose) => {
+    io.close(() => resolveClose());
+  });
+}
+
+function closeHttpServer(httpServer: HttpServer): Promise<void> {
+  if (!httpServer.listening) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolveClose, rejectClose) => {
+    httpServer.close((err) => {
+      if (err) {
+        rejectClose(err);
+        return;
+      }
+      resolveClose();
+    });
+  });
+}
+
+function listenHttpServer(httpServer: HttpServer, port: number, host: string): Promise<void> {
+  return new Promise<void>((resolveListen, rejectListen) => {
+    const onError = (err: Error) => {
+      httpServer.off('listening', onListening);
+      rejectListen(err);
+    };
+
+    const onListening = () => {
+      httpServer.off('error', onError);
+      resolveListen();
+    };
+
+    httpServer.once('error', onError);
+    httpServer.once('listening', onListening);
+    httpServer.listen(port, host);
+  });
+}
+
+async function cleanupPartialStartup(
+  deps: ServerDependencies,
+  redisClient: VoxoraRedisClient | null,
+  mongoConnected: boolean,
+  logger: AppLogger,
+): Promise<void> {
+  if (redisClient) {
+    await deps.disconnectRedis(redisClient, logger).catch((cleanupError: unknown) => {
+      logger.error({ err: cleanupError }, 'Failed to disconnect Redis during startup cleanup');
+    });
+  }
+
+  if (mongoConnected) {
+    await deps.disconnectMongoDB(logger).catch((cleanupError: unknown) => {
+      logger.error({ err: cleanupError }, 'Failed to disconnect MongoDB during startup cleanup');
+    });
+  }
+}
+
+export async function startServer(options: StartServerOptions = {}): Promise<StartedServer> {
+  const deps: ServerDependencies = { ...defaultDependencies, ...options.deps };
+  const env = deps.validateEnv(options.rawEnv ?? process.env);
+  const logger = deps.createLogger({
     appName: env.appName,
     level: env.logLevel,
   });
 
   let redisClient: VoxoraRedisClient | null = null;
+  let mongoConnected = false;
 
-  if (env.mongodbUri) {
-    try {
-      await connectMongoDB(env.mongodbUri, logger);
-    } catch (error) {
-      logger.error({ err: error }, 'Initial MongoDB connection failed');
-      if (env.nodeEnv === 'production') {
-        throw error;
-      }
+  try {
+    if (env.mongodbUri) {
+      await deps.connectMongoDB(env.mongodbUri, logger);
+      mongoConnected = true;
+    } else {
+      logger.warn('MONGODB_URI is not configured; starting without an active MongoDB connection');
     }
-  } else {
-    logger.warn('MONGODB_URI is not configured; starting without an active MongoDB connection');
+
+    if (env.redisUrl) {
+      redisClient = await deps.connectRedis(env.redisUrl, logger);
+      deps.configureBullMQRedisFactory(env.redisUrl, logger);
+    } else {
+      logger.warn('REDIS_URL is not configured; starting without an active Redis connection');
+    }
+  } catch (error) {
+    logger.error({ err: error }, 'Startup dependency initialization failed');
+    await cleanupPartialStartup(deps, redisClient, mongoConnected, logger);
+    throw error;
   }
 
-  if (env.redisUrl) {
-    try {
-      redisClient = await connectRedis(env.redisUrl, logger);
-      configureBullMQRedisFactory(env.redisUrl, logger);
-    } catch (error) {
-      logger.error({ err: error }, 'Initial Redis connection failed');
-      if (env.nodeEnv === 'production') {
-        throw error;
-      }
-    }
-  } else {
-    logger.warn('REDIS_URL is not configured; starting without an active Redis connection');
-  }
-
-  const app = createApp({
+  const app = deps.createApp({
     env,
     logger,
-    checkMongoHealth: () => getMongoHealthStatus(Boolean(env.mongodbUri)),
-    checkRedisHealth: () => getRedisHealthStatus(redisClient, Boolean(env.redisUrl)),
+    checkMongoHealth: () => deps.getMongoHealthStatus(Boolean(env.mongodbUri)),
+    checkRedisHealth: () => deps.getRedisHealthStatus(redisClient, Boolean(env.redisUrl)),
   });
 
-  const httpServer = createServer(app);
-  const io = createSocketServer(httpServer, {
+  const httpServer = deps.createHttpServer(app);
+  const io = deps.createSocketServer(httpServer, {
     corsOrigins: env.corsOrigins,
     logger,
   });
 
-  await new Promise<void>((resolve) => {
-    httpServer.listen(env.port, env.host, () => {
-      logger.info(
-        { host: env.host, port: env.port, env: env.nodeEnv },
-        'Voxora backend server listening',
-      );
-      resolve();
-    });
-  });
+  try {
+    await listenHttpServer(httpServer, env.port, env.host);
+    logger.info(
+      { host: env.host, port: env.port, env: env.nodeEnv },
+      'Voxora backend server listening',
+    );
+  } catch (error) {
+    logger.error({ err: error }, 'HTTP server failed to bind');
+    await closeSocketServer(io).catch(() => undefined);
+    await cleanupPartialStartup(deps, redisClient, mongoConnected, logger);
+    throw error;
+  }
 
-  let isShuttingDown = false;
+  let shutdownPromise: Promise<void> | null = null;
+  const exitProcess = options.exitProcess;
+  let onSigInt: (() => void) | undefined;
+  let onSigTerm: (() => void) | undefined;
 
-  const shutdown = async (signal: NodeJS.Signals) => {
-    if (isShuttingDown) {
-      return;
+  const removeSignalHandlers = () => {
+    if (onSigInt) {
+      process.off('SIGINT', onSigInt);
+      onSigInt = undefined;
     }
-    isShuttingDown = true;
-    logger.info({ signal }, 'Graceful shutdown initiated');
-
-    const forceTimer = setTimeout(() => {
-      logger.error('Graceful shutdown timed out; exiting process');
-      process.exit(1);
-    }, env.shutdownTimeoutMs);
-    forceTimer.unref();
-
-    try {
-      await new Promise<void>((resolve) => {
-        io.close(() => resolve());
-      });
-      await new Promise<void>((resolve, reject) => {
-        httpServer.close((err) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve();
-        });
-      });
-
-      await closeBullMQQueues([], logger);
-      await disconnectRedis(redisClient, logger);
-      await disconnectMongoDB(logger);
-
-      clearTimeout(forceTimer);
-      logger.info('Graceful shutdown completed');
-      process.exit(0);
-    } catch (error) {
-      clearTimeout(forceTimer);
-      logger.error({ err: error }, 'Error during graceful shutdown');
-      process.exit(1);
+    if (onSigTerm) {
+      process.off('SIGTERM', onSigTerm);
+      onSigTerm = undefined;
     }
   };
 
-  process.on('SIGINT', () => {
-    void shutdown('SIGINT');
-  });
+  const shutdown = (signal?: NodeJS.Signals): Promise<void> => {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
 
-  process.on('SIGTERM', () => {
-    void shutdown('SIGTERM');
-  });
+    removeSignalHandlers();
+
+    shutdownPromise = (async () => {
+      logger.info({ signal }, 'Graceful shutdown initiated');
+
+      const forceTimer = setTimeout(() => {
+        logger.error('Graceful shutdown timed out; exiting process');
+        exitProcess?.(1);
+      }, env.shutdownTimeoutMs);
+      forceTimer.unref();
+
+      const teardownErrors: unknown[] = [];
+      const runStep = async (step: () => Promise<void>) => {
+        try {
+          await step();
+        } catch (error) {
+          teardownErrors.push(error);
+        }
+      };
+
+      await runStep(() => closeSocketServer(io));
+      await runStep(() => closeHttpServer(httpServer));
+      await runStep(() => deps.closeBullMQQueues([], logger));
+      await runStep(() => deps.disconnectRedis(redisClient, logger));
+      await runStep(() => deps.disconnectMongoDB(logger));
+
+      clearTimeout(forceTimer);
+
+      if (teardownErrors.length > 0) {
+        logger.error(
+          { err: teardownErrors[0], errorCount: teardownErrors.length },
+          'Error during graceful shutdown',
+        );
+        exitProcess?.(1);
+        throw teardownErrors[0];
+      }
+
+      logger.info('Graceful shutdown completed');
+      exitProcess?.(0);
+    })();
+
+    return shutdownPromise;
+  };
+
+  if (options.registerSignalHandlers) {
+    onSigInt = () => {
+      void shutdown('SIGINT');
+    };
+    onSigTerm = () => {
+      void shutdown('SIGTERM');
+    };
+    process.once('SIGINT', onSigInt);
+    process.once('SIGTERM', onSigTerm);
+  }
+
+  return {
+    env,
+    logger,
+    app,
+    httpServer,
+    io,
+    shutdown,
+  };
 }
 
-void bootstrap().catch((error) => {
-  console.error('Failed to bootstrap Voxora backend:', error);
-  process.exit(1);
-});
+function isDirectEntrypoint(): boolean {
+  if (!process.argv[1]) {
+    return false;
+  }
+
+  const currentFile = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(currentFile);
+  } catch {
+    return resolve(process.argv[1]) === currentFile;
+  }
+}
+
+if (isDirectEntrypoint()) {
+  void startServer({
+    registerSignalHandlers: true,
+    exitProcess: (code) => process.exit(code),
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'Unknown bootstrap failure';
+    process.stderr.write(`Failed to bootstrap Voxora backend: ${message}\n`);
+    process.exit(1);
+  });
+}
