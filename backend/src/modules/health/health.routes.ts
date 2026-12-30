@@ -1,13 +1,17 @@
 import { Router } from 'express';
-import { createHealthController } from './health.controller.js';
-import type { HealthDependencies } from './health.types.js';
+import { API_ROUTES } from '../../common/constants/apiRoutes.js';
+import { HealthController } from './health.controller.js';
+import { HealthService } from './health.service.js';
+import type { HealthCheckDependencies } from './health.types.js';
 
-export function createHealthRouter(deps: HealthDependencies): Router {
+export function createHealthRouter(deps: HealthCheckDependencies): Router {
   const router = Router();
-  const controller = createHealthController(deps);
+  const healthService = new HealthService(deps);
+  const controller = new HealthController(healthService);
 
-  router.get('/', controller.getLiveness);
-  router.get('/ready', controller.getReadiness);
+  router.get(API_ROUTES.HEALTH_ROOT, controller.getLiveness);
+  router.get(API_ROUTES.HEALTH_LIVE, controller.getLiveness);
+  router.get(API_ROUTES.HEALTH_READY, controller.getReadiness);
 
   return router;
 }

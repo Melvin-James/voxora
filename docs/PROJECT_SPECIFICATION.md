@@ -181,6 +181,8 @@ The diagram is conceptual. The actual implementation must document which process
 ## 3.1 Architectural principles
 
 - Prefer clear module boundaries and explicit dependencies.
+- Apply dependency inversion so high-level business rules depend on focused contracts rather than low-level infrastructure implementations (see Section 12.4).
+- Maintain strict separation between transport DTOs, domain types/entities, and persistence models across layers (see Section 12.5).
 - Keep controllers/transport handlers thin.
 - Keep business rules in services/use cases.
 - Keep database access behind repositories.
@@ -724,6 +726,9 @@ Example error shape:
 - Keep comments focused on non-obvious reasoning, not restating code.
 - Do not leave TODOs, placeholder implementations, fake success responses, or disabled tests in completed features.
 - Use linting and formatting consistently.
+- Follow the SOLID principles (Section 12.4) and Request/Response DTO standards (Section 12.5) consistently across backend code.
+- Never expose Mongoose documents or raw database records directly from controllers or API contracts.
+- Never pass raw, unvalidated `req.body`, `req.params`, or `req.query` objects directly into services or repositories.
 
 ## 12.3 Environment configuration
 
@@ -735,6 +740,110 @@ Separate configuration for:
 - production
 
 Never expose backend secrets through Vite `VITE_` variables. Only public frontend configuration belongs in the frontend environment.
+
+## 12.4 SOLID principles (mandatory)
+
+All five SOLID principles are mandatory across the backend codebase and must be applied pragmatically to improve maintainability, clarity, and testability.
+
+### Single Responsibility Principle (SRP)
+
+- Every class, module, service, controller, repository, middleware, and utility must have one clearly defined responsibility.
+- Controllers must not contain business logic or database queries.
+- Services must not handle HTTP-specific concerns (such as status codes, headers, or `Request`/`Response` objects).
+- Repositories must not contain business rules.
+- Avoid giant services and controllers with unrelated responsibilities.
+- Separate infrastructure concerns (logging, database/Redis clients, queues, transport setup) from domain logic.
+
+### Open/Closed Principle (OCP)
+
+- Design modules so new functionality can be introduced with minimal modification to stable existing code.
+- Prefer composition and well-defined abstractions where appropriate.
+- Avoid large conditional structures that must continually be modified whenever a new business variation is introduced.
+- Do not introduce abstraction merely to satisfy this principle without a concrete variation point.
+
+### Liskov Substitution Principle (LSP)
+
+- Subtypes and implementations must respect the behavioral contracts of their parent abstractions or interfaces.
+- Implementations must not unexpectedly weaken preconditions or strengthen postconditions.
+- Do not create misleading inheritance relationships.
+- Prefer composition when inheritance does not represent a genuine subtype relationship.
+
+### Interface Segregation Principle (ISP)
+
+- Keep interfaces small, focused, and specific to the consumers that use them.
+- Avoid large interfaces that force implementations to support unrelated methods.
+- Define repository and service contracts around actual consumer responsibilities.
+- Do not create interfaces for every class without a real requirement.
+
+### Dependency Inversion Principle (DIP)
+
+- High-level business logic must not depend directly on low-level infrastructure implementations.
+- Use dependency injection or constructor-based/factory parameter passing where it provides meaningful decoupling and testability.
+- Services should depend on focused contracts rather than concrete database or infrastructure implementations when an abstraction is justified.
+- Keep infrastructure-specific implementations at the appropriate architectural boundary.
+
+### Practical SOLID enforcement
+
+SOLID must improve maintainability and testability, not create unnecessary complexity.
+
+- Do not introduce unnecessary interfaces, factories, abstract classes, or heavy dependency-injection frameworks.
+- Do not create additional layers without a clear responsibility.
+- Use simple dependency injection and composition where appropriate.
+- Keep implementations understandable and easy to test.
+- Follow SOLID consistently in both existing and newly implemented code.
+- Review code for SOLID violations during implementation and code review.
+
+## 12.5 Request DTOs and Response DTOs (mandatory)
+
+Explicit Request and Response DTOs are mandatory at backend API boundaries.
+
+### Request DTOs
+
+- Every HTTP endpoint that accepts request data must define an explicit Request DTO.
+- Separate DTOs must be defined for request body, route parameters, and query parameters when applicable.
+- Validate untrusted incoming data at the HTTP boundary using Zod.
+- Request DTOs must contain only fields that the client is allowed to submit.
+- Do not accept arbitrary objects or pass raw `req.body`, `req.params`, or `req.query` directly into services or repositories.
+- Do not trust client-supplied user IDs, roles, ownership information, or other server-controlled values.
+- Infer TypeScript types from Zod schemas where practical to avoid duplicated definitions.
+- Use strict validation, sensible constraints, and explicit handling of unknown properties (for example, rejecting or stripping unexpected keys intentionally).
+- Avoid accepting persistence-layer fields such as `_id`, internal flags, or timestamps unless an endpoint explicitly requires them.
+
+### Response DTOs
+
+- Every HTTP endpoint must return an explicitly defined Response DTO or a documented common response contract.
+- Never return Mongoose documents or raw database records directly from controllers.
+- Do not expose internal database fields, password hashes, refresh-token hashes, secrets, or private implementation details.
+- Map domain/persistence data explicitly into Response DTOs before returning data to the client.
+- Keep response shapes consistent across endpoints.
+- Use separate DTOs when different endpoints require different representations of the same domain entity.
+- Define appropriate DTOs for paginated responses, metadata, validation errors, and other reusable response patterns.
+
+### DTO and architecture separation
+
+Maintain clear separation between:
+
+1. **Request DTOs** — validated transport contracts defining what the client is allowed to send.
+2. **Domain types/entities** — business concepts and application data passed between controllers, services, and repositories.
+3. **Persistence models** — Mongoose schemas and database representations confined to repositories.
+4. **Response DTOs** — explicit transport contracts defining what the API is allowed to return.
+
+Do not reuse Mongoose model types as API contracts. DTOs represent transport contracts and must not become a place for business logic.
+
+### Naming conventions
+
+Use consistent, descriptive DTO names, for example:
+
+- `CreateRoomRequestDto`
+- `UpdateRoomRequestDto`
+- `GetRoomParamsDto`
+- `GetRoomsQueryDto`
+- `RoomResponseDto`
+- `UserProfileResponseDto`
+- `ApiSuccessResponseDto<T>`
+- `ApiErrorResponseDto`
+
+Apply these naming conventions consistently across modules and shared response contracts.
 
 ---
 
@@ -999,6 +1108,8 @@ The agent must:
 - Use TypeScript strict typing.
 - Reuse existing constants, utilities, schemas, and shared components.
 - Avoid duplicated logic and unnecessary boilerplate.
+- Follow all five SOLID principles pragmatically (Section 12.4) without introducing unnecessary abstraction or DI frameworks.
+- Define and enforce explicit Request and Response DTOs (Section 12.5); never pass raw request objects into services/repositories or expose Mongoose documents directly.
 - Validate all external inputs.
 - Enforce authorization on the server.
 - Handle loading, error, empty, retry, and disconnect states.
@@ -1093,7 +1204,9 @@ A feature is complete only when applicable items below are satisfied:
 - [ ] Acceptance criteria are implemented.
 - [ ] UI follows the approved design system and works responsively.
 - [ ] Loading, empty, error, offline, and reconnect states are handled.
-- [ ] Inputs are validated on the server.
+- [ ] Inputs are validated on the server using explicit Request DTOs (Section 12.5).
+- [ ] Responses use explicit Response DTOs or documented response contracts without exposing persistence models (Section 12.5).
+- [ ] Code adheres to SOLID principles without unnecessary abstraction (Section 12.4).
 - [ ] Authentication and authorization are enforced server-side.
 - [ ] Duplicate/retry/concurrency behavior is considered.
 - [ ] Database queries and indexes are appropriate.

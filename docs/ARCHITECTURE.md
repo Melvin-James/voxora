@@ -20,11 +20,11 @@ The backend uses a **modular monolith** architecture:
 - Keeps transport, business rules, and persistence separated cleanly while matching the initial single-service Render deployment model.
 - Current scaffold layout under `backend/src/`:
   - `config/env.ts` — Zod-validated startup configuration.
-  - `common/` — HTTP status constants, typed `AppError` hierarchy, standardized `sendSuccess`/`sendError` response helpers, and shared API types.
+  - `common/` — HTTP status codes, centralized API routes & error codes, typed `AppError` hierarchy, standardized `sendSuccess`/`sendError` response helpers, shared DTO types, and reusable Zod `validateRequest` middleware.
   - `database/mongodb/` & `database/redis/` — Mongoose and `node-redis` connection lifecycle and readiness probe modules.
   - `infrastructure/` — Pino structured logger, BullMQ `node-redis` queue integration, and Socket.IO server boundary.
   - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler.
-  - `modules/health/` — Liveness (`GET /api/v1/health`) and dependency readiness (`GET /api/v1/health/ready`) endpoints.
+  - `modules/health/` — Liveness (`GET /api/v1/health`, `GET /api/v1/health/live`) and dependency readiness (`GET /api/v1/health/ready`) endpoints with explicit DTOs and injected probes.
   - `app.ts` & `server.ts` — Separates Express app creation (testable directly via Supertest) from HTTP/Socket.IO server startup and graceful shutdown.
 
 Domain feature modules (`auth`, `users`, `rooms`, `polls`, `votes`, `chat`, `notifications`) have not been implemented yet and will be added on dedicated feature branches.
