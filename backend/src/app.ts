@@ -1,6 +1,8 @@
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
+import { API_ROUTES } from './common/constants/apiRoutes.js';
+import { ERROR_CODES } from './common/constants/errorCodes.js';
 import { HTTP_STATUS } from './common/constants/httpStatus.js';
 import { AppError } from './common/errors/AppError.js';
 import type { DependencyStatus } from './common/types/api.js';
@@ -23,6 +25,9 @@ export function createApp(options: CreateAppOptions): Express {
   const { env, logger, checkMongoHealth, checkRedisHealth, configureExtraRoutes } = options;
   const app = express();
 
+  app.disable('x-powered-by');
+  app.set('trust proxy', env.trustProxy);
+
   app.use(helmet());
   app.use(
     cors({
@@ -34,7 +39,7 @@ export function createApp(options: CreateAppOptions): Express {
         callback(
           new AppError('Origin not allowed by CORS policy', {
             statusCode: HTTP_STATUS.FORBIDDEN,
-            code: 'CORS_FORBIDDEN',
+            code: ERROR_CODES.CORS_FORBIDDEN,
           }),
         );
       },
@@ -47,7 +52,7 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(createRequestLogger(logger));
 
   app.use(
-    '/api/v1/health',
+    API_ROUTES.HEALTH_BASE,
     createHealthRouter({
       serviceName: env.appName,
       environment: env.nodeEnv,

@@ -1,27 +1,29 @@
 import type { Request, Response } from 'express';
 import { HTTP_STATUS } from '../../common/constants/httpStatus.js';
 import { sendSuccess } from '../../common/responses/apiResponse.js';
-import { getLivenessStatus, getReadinessStatus } from './health.service.js';
-import type { HealthDependencies } from './health.types.js';
+import { toHealthLivenessResponseDto, toHealthReadinessResponseDto } from './health.dtos.js';
+import type { HealthServiceContract } from './health.types.js';
 
-export function createHealthController(deps: HealthDependencies) {
-  return {
-    getLiveness(_req: Request, res: Response): void {
-      const payload = getLivenessStatus(deps.serviceName, deps.environment);
-      sendSuccess(res, {
-        statusCode: HTTP_STATUS.OK,
-        message: 'Service is healthy',
-        data: payload,
-      });
-    },
+export class HealthController {
+  constructor(private readonly healthService: HealthServiceContract) {}
 
-    async getReadiness(_req: Request, res: Response): Promise<void> {
-      const { isReady, payload } = await getReadinessStatus(deps);
-      sendSuccess(res, {
-        statusCode: isReady ? HTTP_STATUS.OK : HTTP_STATUS.SERVICE_UNAVAILABLE,
-        message: isReady ? 'Service dependencies are ready' : 'Service dependencies are not ready',
-        data: payload,
-      });
-    },
+  public readonly getLiveness = (_req: Request, res: Response): void => {
+    const result = this.healthService.getLivenessStatus();
+    sendSuccess(res, {
+      statusCode: HTTP_STATUS.OK,
+      message: 'Service is healthy',
+      data: toHealthLivenessResponseDto(result),
+    });
+  };
+
+  public readonly getReadiness = async (_req: Request, res: Response): Promise<void> => {
+    const result = await this.healthService.getReadinessStatus();
+    sendSuccess(res, {
+      statusCode: result.isReady ? HTTP_STATUS.OK : HTTP_STATUS.SERVICE_UNAVAILABLE,
+      message: result.isReady
+        ? 'Service dependencies are ready'
+        : 'Service dependencies are not ready',
+      data: toHealthReadinessResponseDto(result),
+    });
   };
 }

@@ -1,6 +1,13 @@
 import type { DependencyStatus } from '../../common/types/api.js';
 
-export interface LivenessPayload {
+export interface HealthCheckDependencies {
+  serviceName: string;
+  environment: string;
+  checkMongoHealth: () => Promise<DependencyStatus>;
+  checkRedisHealth: () => Promise<DependencyStatus>;
+}
+
+export interface LivenessCheckResult {
   status: 'ok';
   service: string;
   environment: string;
@@ -8,7 +15,8 @@ export interface LivenessPayload {
   timestamp: string;
 }
 
-export interface ReadinessPayload {
+export interface ReadinessCheckResult {
+  isReady: boolean;
   status: 'ready' | 'not_ready';
   service: string;
   environment: string;
@@ -19,9 +27,7 @@ export interface ReadinessPayload {
   };
 }
 
-export interface HealthDependencies {
-  serviceName: string;
-  environment: string;
-  checkMongoHealth: () => Promise<DependencyStatus>;
-  checkRedisHealth: () => Promise<DependencyStatus>;
+export interface HealthServiceContract {
+  getLivenessStatus(): LivenessCheckResult;
+  getReadinessStatus(): Promise<ReadinessCheckResult>;
 }

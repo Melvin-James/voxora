@@ -32,8 +32,9 @@ export function createSocketServer(
     },
   });
 
-  // Handshake middleware boundary: authentication and origin enforcement
-  // will be registered here before real-time feature namespaces/events are added.
+  // Handshake middleware boundary: authenticated socket communication is pending
+  // the authentication feature. Do not expose real-time room/feature events until
+  // server-side handshake authentication and origin enforcement are registered here.
   io.use((socket, next) => {
     socket.data.requestId = socket.id;
     next();

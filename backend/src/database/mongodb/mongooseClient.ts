@@ -2,16 +2,56 @@ import mongoose from 'mongoose';
 import type { DependencyStatus } from '../../common/types/api.js';
 import type { AppLogger } from '../../infrastructure/logger/logger.js';
 
+let activeLifecycleLogger: AppLogger | null = null;
+let listenersRegistered = false;
+
+function registerConnectionLifecycleListeners(logger: AppLogger): void {
+  activeLifecycleLogger = logger;
+
+  if (listenersRegistered) {
+    return;
+  }
+
+  listenersRegistered = true;
+
+  mongoose.connection.on('connected', () => {
+    activeLifecycleLogger?.info(
+      { readyState: mongoose.connection.readyState },
+      'MongoDB connection established',
+    );
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    activeLifecycleLogger?.warn('MongoDB disconnected');
+  });
+
+  mongoose.connection.on('reconnected', () => {
+    activeLifecycleLogger?.info(
+      { readyState: mongoose.connection.readyState },
+      'MongoDB reconnected',
+    );
+  });
+
+  mongoose.connection.on('error', (error: unknown) => {
+    activeLifecycleLogger?.error({ err: error }, 'MongoDB connection error');
+  });
+}
+
 export async function connectMongoDB(uri: string, logger: AppLogger): Promise<typeof mongoose> {
   mongoose.set('strictQuery', true);
+  registerConnectionLifecycleListeners(logger);
+
   const connection = await mongoose.connect(uri, {
     serverSelectionTimeoutMS: 5000,
+    socketTimeoutMS: 45000,
+    maxPoolSize: 10,
   });
-  logger.info({ readyState: connection.connection.readyState }, 'MongoDB connected via Mongoose');
+
   return connection;
 }
 
 export async function disconnectMongoDB(logger: AppLogger): Promise<void> {
+  activeLifecycleLogger = logger;
   if (mongoose.connection.readyState === 0) {
     return;
   }

@@ -1,8 +1,10 @@
 import type { ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
+import { ERROR_CODES } from '../common/constants/errorCodes.js';
 import { HTTP_STATUS } from '../common/constants/httpStatus.js';
 import { AppError } from '../common/errors/AppError.js';
 import { sendError } from '../common/responses/apiResponse.js';
+import { formatZodIssues } from '../common/validation/formatZodIssues.js';
 import type { AppLogger } from '../infrastructure/logger/logger.js';
 
 interface ErrorHandlerOptions {
@@ -12,6 +14,20 @@ interface ErrorHandlerOptions {
 
 function isMalformedJsonError(error: unknown): error is SyntaxError & { status?: number } {
   return error instanceof SyntaxError && 'status' in error && error.status === 400;
+}
+
+function isPayloadTooLargeError(
+  error: unknown,
+): error is Error & { status?: number; statusCode?: number; type?: string } {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const candidate = error as Error & { status?: number; statusCode?: number; type?: string };
+  return (
+    candidate.status === HTTP_STATUS.PAYLOAD_TOO_LARGE ||
+    candidate.statusCode === HTTP_STATUS.PAYLOAD_TOO_LARGE ||
+    candidate.type === 'entity.too.large'
+  );
 }
 
 export function createErrorHandler({
@@ -42,11 +58,8 @@ export function createErrorHandler({
       sendError(res, {
         statusCode: HTTP_STATUS.BAD_REQUEST,
         message: 'Validation failed',
-        code: 'VALIDATION_ERROR',
-        details: err.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message,
-        })),
+        code: ERROR_CODES.VALIDATION_ERROR,
+        details: formatZodIssues(err),
       });
       return;
     }
@@ -55,7 +68,16 @@ export function createErrorHandler({
       sendError(res, {
         statusCode: HTTP_STATUS.BAD_REQUEST,
         message: 'Malformed JSON request body',
-        code: 'INVALID_JSON',
+        code: ERROR_CODES.INVALID_JSON,
+      });
+      return;
+    }
+
+    if (isPayloadTooLargeError(err)) {
+      sendError(res, {
+        statusCode: HTTP_STATUS.PAYLOAD_TOO_LARGE,
+        message: 'Request payload exceeds maximum allowed size',
+        code: ERROR_CODES.PAYLOAD_TOO_LARGE,
       });
       return;
     }
@@ -65,7 +87,7 @@ export function createErrorHandler({
     sendError(res, {
       statusCode: HTTP_STATUS.INTERNAL_SERVER_ERROR,
       message: 'An unexpected error occurred',
-      code: 'INTERNAL_SERVER_ERROR',
+      code: ERROR_CODES.INTERNAL_SERVER_ERROR,
       details:
         !isProduction && err instanceof Error
           ? { name: err.name, message: err.message }
