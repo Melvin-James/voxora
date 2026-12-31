@@ -13,6 +13,8 @@ import {
 import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
 import { InMemoryPasswordResetGrantStore } from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
+import { createPollsModule } from '../../src/modules/polls/polls.module.js';
+import { InMemoryPollRepository } from '../../src/modules/polls/repositories/inMemoryPoll.repository.js';
 import { InMemoryRoomRepository } from '../../src/modules/rooms/repositories/inMemoryRoom.repository.js';
 import { createRoomsModule } from '../../src/modules/rooms/rooms.module.js';
 
@@ -48,6 +50,7 @@ async function main() {
     resolveOwnerDisplayName: async (ownerId) =>
       (await userRepository.findById(ownerId))?.displayName ?? null,
   });
+  const pollRepository = new InMemoryPollRepository();
 
   const authModule = createAuthModule({
     env,
@@ -72,6 +75,16 @@ async function main() {
     nowFn,
   });
 
+  const pollsModule = createPollsModule({
+    env,
+    logger,
+    tokenService: authModule.tokenService,
+    rateLimiter,
+    roomMembershipReader: roomRepository,
+    pollRepository,
+    nowFn,
+  });
+
   const app = createApp({
     env,
     logger,
@@ -79,6 +92,7 @@ async function main() {
     checkRedisHealth: async () => ({ status: 'up' }),
     authRouter: authModule.authRouter,
     roomsRouter: roomsModule.roomsRouter,
+    pollsRouter: pollsModule.pollsRouter,
     configureExtraRoutes: (expressApp) => {
       expressApp.get('/__test/health', (_req, res) => {
         res.status(200).json({ ok: true });
@@ -93,6 +107,7 @@ async function main() {
         emailProvider.clear();
         rateLimiter.clear();
         roomRepository.clear();
+        pollRepository.clear();
         timeOffsetMs = 0;
         res.status(200).json({ reset: true });
       });

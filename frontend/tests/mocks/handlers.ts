@@ -48,4 +48,19 @@ export const handlers = [
       { status: 401 },
     );
   }),
+
+  http.get(`${API_BASE}/rooms/:roomId/polls`, () => {
+    return HttpResponse.json({
+      success: true,
+      message: 'Polls retrieved successfully',
+      data: {
+        polls: [],
+        pagination: {
+          limit: 20,
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    });
+  }),
 ];

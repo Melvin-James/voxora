@@ -70,7 +70,11 @@ export class DuplicateRoomCodeError extends Error {
   }
 }
 
-export interface RoomRepository {
+export interface RoomMembershipReader {
+  findMembershipRole(roomId: string, userId: string): Promise<RoomRole | null>;
+}
+
+export interface RoomRepository extends RoomMembershipReader {
   createRoomWithOwner(input: CreateRoomWithOwnerInput): Promise<RoomWithMembershipEntity>;
   listRoomsForUser(userId: string): Promise<RoomWithMembershipEntity[]>;
   findRoomDetailsForMember(

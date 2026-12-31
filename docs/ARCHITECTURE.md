@@ -31,8 +31,9 @@ Layout under `backend/src/`:
 - `modules/health/` — Liveness and readiness probes.
 - `modules/auth/` — Complete authentication, purpose-isolated Redis Lua email OTP storage (`OtpStore` / `RedisOtpStore`), single-use Redis password-reset grant (`PasswordResetGrantStore`), persistent per-user `authVersion` credential validation, refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose user/session repositories.
 - `modules/rooms/` — Room creation, CSPRNG `VX-XXXXXX` code generation and normalization, MongoDB transactional membership creation/join/leave ([ADR 0013](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)), owner leave restrictions, non-N+1 `$lookup` My Rooms aggregation, and Redis create/join rate limiting.
+- `modules/polls/` — Poll lifecycle management (`draft -> active -> closed`), atomic single-document conditional lifecycle updates (`findOneAndUpdate` guarded by `roomId`, `status`, and retained `options._id`), stable `ObjectId` option preservation across draft edits, owner-only management vs member read access via `RoomMembershipReader`, newest-first cursor pagination, and batched creator display name projection.
 
-Domain feature modules (`polls`, `votes`, `chat`, `notifications`) remain pending future feature branches.
+Domain feature modules (`votes`, `chat`, `notifications`) remain pending future feature branches.
 
 ## Frontend Architecture
 
@@ -42,6 +43,7 @@ Layout under `frontend/src/`:
 - `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `OtpCodeInput`, `RoomCodeInput`, `RouteFallback`, `FormField`, `PageHeader`, `EmptyState`, `ConfirmDialog`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
 - `features/auth/` — `authSlice` (strictly in-memory `accessToken`, `csrfToken`, and transient `pendingVerification`), `authApi` (RTK Query endpoints + session restore), `authSchemas` (Zod schemas matching backend policy), `apiError` field-mapping helpers, and route guards.
 - `features/rooms/` — `roomsApi` (RTK Query endpoints with cache seeding and optimistic list updates), `roomSchemas` (Zod validation + code normalization), `CreateRoomDialog`, `JoinRoomDialog`, `RoomForm`, `RoomList`, `RoomCard`, and clipboard helpers.
+- `features/polls/` — `pollsApi` (RTK Query endpoints reusing `'Polls'` tags with serialized cursor-merge pagination and direct cache synchronization), `pollSchemas` (Zod + duplicate option validation matching backend limits), `RoomPollsSection`, `PollList`, `PollCard`, `PollForm`, `CreatePollDialog`, `EditPollDialog`, `PollOptionField`, and `PollStatusBadge`.
 - `services/api/baseApi.ts` — Centralized `fetchBaseQuery` (`credentials: 'include'`, Bearer + CSRF header injection, and `WeakMap`-scoped async refresh mutex on eligible `401` responses).
 - `services/socket/` & `hooks/useAuthenticatedSocket.ts` — Lazy `autoConnect: false` Socket.IO client connecting only when authenticated and disconnecting cleanly on logout.
 - `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `ForgotPasswordPage`, `DashboardPage`, `RoomsPage`, `JoinRoomPage`, `RoomDetailPage`, and `NotFoundPage`.

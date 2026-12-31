@@ -122,3 +122,39 @@ export interface LeaveRoomResponseData {
   left: boolean;
   deletedRoom: boolean;
 }
+
+export type PollStatus = 'draft' | 'active' | 'closed';
+
+export interface PollOption {
+  id: string;
+  text: string;
+}
+
+export interface PollCreator {
+  id: string;
+  displayName: string;
+}
+
+export interface Poll {
+  id: string;
+  roomId: string;
+  question: string;
+  options: PollOption[];
+  status: PollStatus;
+  createdBy: PollCreator;
+  publishedAt: string | null;
+  closedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PollPagination {
+  limit: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface ListRoomPollsResponseData {
+  polls: Poll[];
+  pagination: PollPagination;
+}

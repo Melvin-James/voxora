@@ -211,9 +211,69 @@ All Room endpoints require an authenticated, verified, active user (`Authorizati
 - **Response (`200 OK`, `LeaveRoomResponseDto`):** `{ roomId, left: true, deletedRoom: boolean }`
 - **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `409 ROOM_OWNER_CANNOT_LEAVE`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
 
+## Poll Management Endpoints (`/api/v1/rooms/:roomId/polls`)
+
+All Poll Management endpoints require an authenticated, verified, active user (`Authorization: Bearer <token>`) and verify server-side membership via `RoomMembershipReader.findMembershipRole(roomId, userId)`. Client-supplied user IDs, roles, or status values are never trusted. Non-members (and nonexistent rooms) receive `403 ROOM_ACCESS_DENIED`. Non-owner room members may list and inspect room polls but receive `403 FORBIDDEN` on create, draft edit, publish, and close actions.
+
+### `POST /api/v1/rooms/:roomId/polls`
+
+- **Purpose:** Creates a new poll in `'draft'` status inside an existing room owned by the caller. Generates a stable `ObjectId` for each option server-side (`publishedAt: null`, `closedAt: null`).
+- **Auth / Rate Limit:** Room `owner` only; Redis scopes `rl:polls:create:ip:*` (`30 / 15m` default) and `rl:polls:create:user:*` (`20 / 15m` default).
+- **Route Params (`RoomPollsParamsDto`):** `{ roomId }` (24-hex ObjectId)
+- **Request Body (`CreatePollRequestDto`, strict):** `{ question, options }`
+  - `question`: required trimmed non-empty string, `1–200` characters
+  - `options`: required array of `2–10` trimmed non-empty strings (`1–100` characters each), unique case-insensitively after trimming
+- **Response (`201 Created`, `PollResponseDto`):** `{ id, roomId, question, options: [{ id, text }], status: 'draft', createdBy: { id, displayName }, publishedAt: null, closedAt: null, createdAt, updatedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `429 RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 SERVICE_UNAVAILABLE`.
+
+### `GET /api/v1/rooms/:roomId/polls`
+
+- **Purpose:** Lists room polls ordered newest-first (`createdAt` desc, `_id` desc) with optional status filtering and stable cursor pagination.
+- **Auth / Rate Limit:** Any room `owner` or `member`; Redis scope `rl:polls:read:ip:*` (`30 / 15m` default).
+- **Route Params (`RoomPollsParamsDto`):** `{ roomId }`
+- **Query Params (`ListRoomPollsQueryDto`, strict):**
+  - `status`: optional `'draft' | 'active' | 'closed'`
+  - `limit`: optional integer `1–50` (default `20`)
+  - `cursor`: optional opaque `base64url` pagination cursor returned by the prior page
+- **Response (`200 OK`, `ListRoomPollsResponseDto`):** `{ polls: PollResponseDto[], pagination: { limit, hasMore, nextCursor } }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `GET /api/v1/rooms/:roomId/polls/:pollId`
+
+- **Purpose:** Retrieves full details for a specific poll belonging to `roomId`. Returns `404 POLL_NOT_FOUND` if the poll does not exist or belongs to a different room.
+- **Auth / Rate Limit:** Any room `owner` or `member`; Redis scope `rl:polls:read:ip:*` (`30 / 15m` default).
+- **Route Params (`RoomPollItemParamsDto`):** `{ roomId, pollId }` (24-hex ObjectIds)
+- **Response (`200 OK`, `PollResponseDto`):** `{ id, roomId, question, options, status, createdBy, publishedAt, closedAt, createdAt, updatedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `404 POLL_NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `PATCH /api/v1/rooms/:roomId/polls/:pollId`
+
+- **Purpose:** Edits a `'draft'` poll's `question` and/or `options` atomically using a single conditional update guarded by `{ _id, roomId, status: 'draft' }` (and `'options._id': { $all: retainedIds }` when options with existing IDs are submitted). Preserves submitted existing option IDs verified against that draft poll and allocates fresh `ObjectId`s for newly added options. Active and closed polls are frozen and return `409 POLL_NOT_EDITABLE`.
+- **Auth / Rate Limit:** Room `owner` only; Redis scopes `rl:polls:read:ip:*` (`30 / 15m` default) and `rl:polls:mutate:user:*` (`40 / 15m` default).
+- **Route Params (`RoomPollItemParamsDto`):** `{ roomId, pollId }`
+- **Request Body (`EditPollRequestDto`, strict):** `{ question?, options?: Array<{ id?: string; text: string }> }` (requires at least one of `question` or `options`; rejects duplicate or unknown option IDs and case-insensitive duplicate option text).
+- **Response (`200 OK`, `PollResponseDto`):** Updated poll DTO.
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `404 POLL_NOT_FOUND`, `409 POLL_NOT_EDITABLE`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `POST /api/v1/rooms/:roomId/polls/:pollId/publish`
+
+- **Purpose:** Atomically transitions a `'draft'` poll with at least 2 options to `'active'` and stamps server-generated `publishedAt`. Rejects active or closed polls with `409 POLL_INVALID_TRANSITION`.
+- **Auth / Rate Limit:** Room `owner` only; Redis scopes `rl:polls:read:ip:*` (`30 / 15m` default) and `rl:polls:mutate:user:*` (`40 / 15m` default).
+- **Route Params (`RoomPollItemParamsDto`):** `{ roomId, pollId }`
+- **Response (`200 OK`, `PollResponseDto`):** Updated active poll DTO (`publishedAt` set, `closedAt: null`).
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `404 POLL_NOT_FOUND`, `409 POLL_INVALID_TRANSITION`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `POST /api/v1/rooms/:roomId/polls/:pollId/close`
+
+- **Purpose:** Atomically transitions an `'active'` poll to `'closed'` and stamps server-generated `closedAt`. Closed polls cannot be edited or reopened. Rejects draft or already-closed polls with `409 POLL_INVALID_TRANSITION`.
+- **Auth / Rate Limit:** Room `owner` only; Redis scopes `rl:polls:read:ip:*` (`30 / 15m` default) and `rl:polls:mutate:user:*` (`40 / 15m` default).
+- **Route Params (`RoomPollItemParamsDto`):** `{ roomId, pollId }`
+- **Response (`200 OK`, `PollResponseDto`):** Updated closed poll DTO (`closedAt` set).
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `404 POLL_NOT_FOUND`, `409 POLL_INVALID_TRANSITION`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
 ## Pending Feature Endpoint Documentation
 
-Endpoints for user profile updates, polls, voting, and chat history remain pending their respective feature branches.
+Endpoints for voting, live poll vote tallies, and chat history remain pending their respective feature branches.
 
 ## Related Documentation
 

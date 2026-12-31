@@ -303,6 +303,26 @@ export class MongooseRoomRepository implements RoomRepository {
     return mapped;
   }
 
+  public async findMembershipRole(roomId: string, userId: string): Promise<RoomRole | null> {
+    if (!mongoose.isValidObjectId(roomId) || !mongoose.isValidObjectId(userId)) {
+      return null;
+    }
+
+    const membership = await RoomMemberModel.findOne({
+      roomId: new mongoose.Types.ObjectId(roomId),
+      userId: new mongoose.Types.ObjectId(userId),
+    })
+      .select('role')
+      .lean()
+      .exec();
+
+    if (!membership || (membership.role !== 'owner' && membership.role !== 'member')) {
+      return null;
+    }
+
+    return membership.role;
+  }
+
   public async joinRoomByCode(input: JoinRoomByCodeInput): Promise<JoinRoomRepoOutcome> {
     if (!mongoose.isValidObjectId(input.userId)) {
       return { status: 'not_found' };
