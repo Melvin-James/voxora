@@ -20,4 +20,10 @@ export const API_ROUTES = {
   AUTH_VERIFY_PASSWORD_RESET_OTP: '/verify-password-reset-otp',
   AUTH_RESEND_PASSWORD_RESET_OTP: '/resend-password-reset-otp',
   AUTH_RESET_PASSWORD: '/reset-password',
+
+  ROOMS_BASE: `${API_V1_PREFIX}/rooms`,
+  ROOMS_ROOT: '/',
+  ROOMS_JOIN: '/join',
+  ROOMS_BY_ID: '/:roomId',
+  ROOMS_LEAVE: '/:roomId/membership/me',
 } as const;

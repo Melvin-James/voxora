@@ -60,6 +60,9 @@ export function AppHeader() {
               <NavLink to="/dashboard" className={navLinkClassName}>
                 Dashboard
               </NavLink>
+              <NavLink to="/rooms" className={navLinkClassName}>
+                My Rooms
+              </NavLink>
               <Button
                 variant="outline"
                 size="sm"

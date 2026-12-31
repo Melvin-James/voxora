@@ -84,9 +84,43 @@ All durable Mongoose models are encapsulated behind repository contracts (`UserR
 | `auth:revoked:jti:{jti}`                       | `'1'` — blacklisted access token `jti` on `logout` / `logout-all`                                                                                                     | Remaining access-token TTL                                                                                |
 | `auth:revoked:user:{userId}`                   | Epoch ms cutoff timestamp from `logout-all`                                                                                                                           | `JWT_ACCESS_TTL_SECONDS` (`900s` default)                                                                 |
 
+## Implemented Room Management Collections & Schemas
+
+Room and membership state live in two separate Mongoose collections behind `RoomRepository` (`backend/src/modules/rooms/repositories/`). Multi-document consistency for room creation, joining, and owner-empty-room deletion uses MongoDB Atlas replica-set ACID transactions via `runInMongoTransaction` ([ADR 0013](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)).
+
+### 4. `rooms` (`backend/src/modules/rooms/models/room.model.ts`)
+
+| Field                    | Type       | Constraints / Notes                                                                               |
+| ------------------------ | ---------- | ------------------------------------------------------------------------------------------------- |
+| `_id`                    | `ObjectId` | Primary key                                                                                       |
+| `name`                   | `String`   | Required, trimmed, 2–80 chars                                                                     |
+| `description`            | `String`   | Optional, trimmed, max 400 chars, default `null`                                                  |
+| `code`                   | `String`   | Required, trimmed, uppercase (`VX-XXXXXX`), **unique index**                                      |
+| `ownerId`                | `ObjectId` | Ref `User`, required, indexed                                                                     |
+| `memberCount`            | `Number`   | Required, default `1`, min `0`; maintained transactionally for $O(1)$ counts & write-skew locking |
+| `createdAt`, `updatedAt` | `Date`     | Mongoose `timestamps: true`                                                                       |
+
+- **Indexes:**
+  - `{ code: 1 }` (`unique: true`) — unique room-code lookup (`POST /api/v1/rooms/join`) and CSPRNG collision enforcement
+  - `{ ownerId: 1 }` — supports owner lookup queries
+
+### 5. `room_members` (`backend/src/modules/rooms/models/roomMember.model.ts`)
+
+| Field      | Type       | Constraints / Notes                     |
+| ---------- | ---------- | --------------------------------------- |
+| `_id`      | `ObjectId` | Primary key                             |
+| `roomId`   | `ObjectId` | Ref `Room`, required                    |
+| `userId`   | `ObjectId` | Ref `User`, required                    |
+| `role`     | `String`   | Enum `'owner' \| 'member'`, required    |
+| `joinedAt` | `Date`     | Required, server-generated (`Date.now`) |
+
+- **Indexes:**
+  - `{ roomId: 1, userId: 1 }` (`unique: true`) — enforces single membership per user per room and serves `GET /api/v1/rooms/:roomId`, leave checks, and room-prefix counts without a redundant `{ roomId: 1 }` index
+  - `{ userId: 1, joinedAt: -1 }` — covers the My Rooms aggregation (`$match: { userId }` -> `$sort: { joinedAt: -1 }`) via index order without in-memory sorting or redundant `{ userId: 1 }` index
+
 ## Planned Future Collections
 
-- `rooms`, `room_members`, `polls`, `votes`, `messages`, `notification_preferences`, and optional `audit_logs` remain pending their respective feature branches.
+- `polls`, `votes`, `messages`, `notification_preferences`, and optional `audit_logs` remain pending their respective feature branches.
 
 ## Related Documentation
 
@@ -97,3 +131,4 @@ All durable Mongoose models are encapsulated behind repository contracts (`UserR
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
 - [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)
+- [ADR 0013 — Room Code Generation, Membership Transactions & Owner Leave](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)

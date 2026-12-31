@@ -30,19 +30,21 @@ Layout under `backend/src/`:
 - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler (`Retry-After` on `429`).
 - `modules/health/` — Liveness and readiness probes.
 - `modules/auth/` — Complete authentication, purpose-isolated Redis Lua email OTP storage (`OtpStore` / `RedisOtpStore`), single-use Redis password-reset grant (`PasswordResetGrantStore`), persistent per-user `authVersion` credential validation, refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose user/session repositories.
+- `modules/rooms/` — Room creation, CSPRNG `VX-XXXXXX` code generation and normalization, MongoDB transactional membership creation/join/leave ([ADR 0013](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)), owner leave restrictions, non-N+1 `$lookup` My Rooms aggregation, and Redis create/join rate limiting.
 
-Domain feature modules (`rooms`, `polls`, `votes`, `chat`, `notifications`) remain pending future feature branches.
+Domain feature modules (`polls`, `votes`, `chat`, `notifications`) remain pending future feature branches.
 
 ## Frontend Architecture
 
 Layout under `frontend/src/`:
 
 - `app/` — Zod-validated `VITE_*` config, `AppProviders` (Redux `Provider`, `AuthBootstrap`, single global `top-center` `<Toaster />`), lazy-loaded `router` with `ProtectedRoute` and `GuestOnlyRoute` guards, and Redux `store` (`authSlice`, `uiSlice`, `baseApi`).
-- `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `OtpCodeInput`, `RouteFallback`, `FormField`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
+- `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `OtpCodeInput`, `RoomCodeInput`, `RouteFallback`, `FormField`, `PageHeader`, `EmptyState`, `ConfirmDialog`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
 - `features/auth/` — `authSlice` (strictly in-memory `accessToken`, `csrfToken`, and transient `pendingVerification`), `authApi` (RTK Query endpoints + session restore), `authSchemas` (Zod schemas matching backend policy), `apiError` field-mapping helpers, and route guards.
+- `features/rooms/` — `roomsApi` (RTK Query endpoints with cache seeding and optimistic list updates), `roomSchemas` (Zod validation + code normalization), `CreateRoomDialog`, `JoinRoomDialog`, `RoomForm`, `RoomList`, `RoomCard`, and clipboard helpers.
 - `services/api/baseApi.ts` — Centralized `fetchBaseQuery` (`credentials: 'include'`, Bearer + CSRF header injection, and `WeakMap`-scoped async refresh mutex on eligible `401` responses).
 - `services/socket/` & `hooks/useAuthenticatedSocket.ts` — Lazy `autoConnect: false` Socket.IO client connecting only when authenticated and disconnecting cleanly on logout.
-- `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `ForgotPasswordPage`, `DashboardPage`, and `NotFoundPage`.
+- `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `ForgotPasswordPage`, `DashboardPage`, `RoomsPage`, `JoinRoomPage`, `RoomDetailPage`, and `NotFoundPage`.
 
 ## Testing Foundations
 
@@ -60,3 +62,4 @@ Layout under `frontend/src/`:
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
 - [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)
+- [ADR 0013 — Room Code Generation, Membership Transactions & Owner Leave](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)

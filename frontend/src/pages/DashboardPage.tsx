@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { useAppSelector } from '@/app/store/hooks';
 import { Badge } from '@/components/atoms/Badge';
 import { Button } from '@/components/atoms/Button';
@@ -111,6 +111,25 @@ export function DashboardPage() {
           </p>
         </section>
       </div>
+
+      <section className="rounded-card border border-line bg-surface p-5 shadow-xs sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-ink">Room Spaces</h2>
+            <p className="mt-1 text-sm text-ink-muted">
+              Create persistent rooms with unique joining codes or join spaces shared by your team.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button asChild variant="outline" size="sm">
+              <Link to="/rooms/join">Join with code</Link>
+            </Button>
+            <Button asChild variant="primary" size="sm">
+              <Link to="/rooms">Open My Rooms</Link>
+            </Button>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

@@ -20,12 +20,20 @@ export interface CreateAppOptions {
   checkMongoHealth: () => Promise<DependencyStatus>;
   checkRedisHealth: () => Promise<DependencyStatus>;
   authRouter?: Router;
+  roomsRouter?: Router;
   configureExtraRoutes?: (app: Express) => void;
 }
 
 export function createApp(options: CreateAppOptions): Express {
-  const { env, logger, checkMongoHealth, checkRedisHealth, authRouter, configureExtraRoutes } =
-    options;
+  const {
+    env,
+    logger,
+    checkMongoHealth,
+    checkRedisHealth,
+    authRouter,
+    roomsRouter,
+    configureExtraRoutes,
+  } = options;
   const app = express();
 
   app.disable('x-powered-by');
@@ -67,6 +75,10 @@ export function createApp(options: CreateAppOptions): Express {
 
   if (authRouter) {
     app.use(API_ROUTES.AUTH_BASE, authRouter);
+  }
+
+  if (roomsRouter) {
+    app.use(API_ROUTES.ROOMS_BASE, roomsRouter);
   }
 
   if (configureExtraRoutes) {
