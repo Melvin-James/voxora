@@ -34,6 +34,7 @@ export interface RoomServiceDependencies {
   logger: AppLogger;
   generateCodeFn?: () => string;
   nowFn?: () => Date;
+  onMemberLeftRoom?: (roomId: string, userId: string) => Promise<void> | void;
 }
 
 export class RoomService {
@@ -157,6 +158,16 @@ export class RoomService {
           ERROR_CODES.ROOM_OWNER_CANNOT_LEAVE,
         );
       case 'left':
+        if (this.deps.onMemberLeftRoom) {
+          try {
+            await this.deps.onMemberLeftRoom(params.roomId, user.userId);
+          } catch (error) {
+            this.deps.logger.warn(
+              { roomId: params.roomId, userId: user.userId, err: error },
+              'Failed to execute member-left realtime cleanup hook',
+            );
+          }
+        }
         return {
           roomId: params.roomId,
           left: true,

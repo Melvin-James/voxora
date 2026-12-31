@@ -4,7 +4,7 @@ import type { AppLogger } from '../../infrastructure/logger/logger.js';
 import type { RateLimiter } from '../../infrastructure/rateLimit/rateLimit.types.js';
 import type { TokenService } from '../auth/services/token.service.js';
 import type { RoomMembershipReader } from '../rooms/rooms.types.js';
-import type { PollRepository } from './polls.types.js';
+import type { PollEntity, PollRepository } from './polls.types.js';
 import { MongoosePollRepository } from './repositories/mongoosePoll.repository.js';
 import { createPollsRouter } from './routes/poll.routes.js';
 import { PollService } from './services/poll.service.js';
@@ -17,6 +17,8 @@ export interface CreatePollsModuleOptions {
   roomMembershipReader: RoomMembershipReader;
   pollRepository?: PollRepository;
   nowFn?: () => Date;
+  onPollPublished?: (poll: PollEntity) => Promise<void> | void;
+  onPollClosed?: (poll: PollEntity) => Promise<void> | void;
 }
 
 export interface PollsModule {
@@ -33,6 +35,8 @@ export function createPollsModule(options: CreatePollsModuleOptions): PollsModul
     roomMembershipReader: options.roomMembershipReader,
     logger: options.logger,
     ...(options.nowFn ? { nowFn: options.nowFn } : {}),
+    ...(options.onPollPublished ? { onPollPublished: options.onPollPublished } : {}),
+    ...(options.onPollClosed ? { onPollClosed: options.onPollClosed } : {}),
   });
 
   const pollsRouter = createPollsRouter({

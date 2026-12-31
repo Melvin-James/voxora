@@ -416,6 +416,42 @@ const rawEnvSchema = z.object({
     86400,
     900,
   ),
+  RATE_LIMIT_VOTE_SUBMIT_IP_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_VOTE_SUBMIT_IP_MAX',
+    1,
+    5000,
+    120,
+  ),
+  RATE_LIMIT_VOTE_SUBMIT_IP_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_VOTE_SUBMIT_IP_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_VOTE_SUBMIT_USER_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_VOTE_SUBMIT_USER_MAX',
+    1,
+    5000,
+    60,
+  ),
+  RATE_LIMIT_VOTE_SUBMIT_USER_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_VOTE_SUBMIT_USER_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_POLL_RESULTS_IP_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_RESULTS_IP_MAX',
+    1,
+    5000,
+    300,
+  ),
+  RATE_LIMIT_POLL_RESULTS_IP_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_RESULTS_IP_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
 });
 
 const EMAIL_REQUIRED_KEYS = [
@@ -563,6 +599,9 @@ export interface RateLimitEnvConfig {
   pollCreateIp: RateLimitRuleConfig;
   pollCreateUser: RateLimitRuleConfig;
   pollMutationUser: RateLimitRuleConfig;
+  voteSubmitIp: RateLimitRuleConfig;
+  voteSubmitUser: RateLimitRuleConfig;
+  pollResultsIp: RateLimitRuleConfig;
 }
 
 export interface AuthEnvConfig {
@@ -750,6 +789,18 @@ export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv 
       pollMutationUser: {
         max: parsed.RATE_LIMIT_POLL_MUTATION_USER_MAX,
         windowSeconds: parsed.RATE_LIMIT_POLL_MUTATION_USER_WINDOW_SECONDS,
+      },
+      voteSubmitIp: {
+        max: parsed.RATE_LIMIT_VOTE_SUBMIT_IP_MAX,
+        windowSeconds: parsed.RATE_LIMIT_VOTE_SUBMIT_IP_WINDOW_SECONDS,
+      },
+      voteSubmitUser: {
+        max: parsed.RATE_LIMIT_VOTE_SUBMIT_USER_MAX,
+        windowSeconds: parsed.RATE_LIMIT_VOTE_SUBMIT_USER_WINDOW_SECONDS,
+      },
+      pollResultsIp: {
+        max: parsed.RATE_LIMIT_POLL_RESULTS_IP_MAX,
+        windowSeconds: parsed.RATE_LIMIT_POLL_RESULTS_IP_WINDOW_SECONDS,
       },
     },
   };

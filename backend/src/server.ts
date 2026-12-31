@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Queue, Worker } from 'bullmq';
 import type { Express } from 'express';
 import { createApp } from './app.js';
 import { validateEnv, type AppEnv } from './config/env.js';
@@ -17,14 +18,26 @@ import {
   type VoxoraRedisClient,
 } from './database/redis/redisClient.js';
 import { createLogger, type AppLogger } from './infrastructure/logger/logger.js';
-import { closeBullMQQueues, configureBullMQRedisFactory } from './infrastructure/queue/bullmq.js';
 import {
+  closeBullMQQueues,
+  closeBullMQWorkers,
+  configureBullMQRedisFactory,
+} from './infrastructure/queue/bullmq.js';
+import {
+  createSocketPollRealtimePublisher,
   createSocketServer,
+  evictUserFromRoomSockets,
   type VoxoraSocketServer,
 } from './infrastructure/socket/socketServer.js';
 import { createAuthModule } from './modules/auth/auth.module.js';
 import { createPollsModule } from './modules/polls/polls.module.js';
 import { createRoomsModule } from './modules/rooms/rooms.module.js';
+import {
+  BullMQVoteReconciliationDispatcher,
+  createVoteReconciliationQueue,
+  createVoteReconciliationWorker,
+} from './modules/votes/jobs/voteReconciliation.job.js';
+import { createVotesModule } from './modules/votes/votes.module.js';
 
 export interface ServerDependencies {
   validateEnv: typeof validateEnv;
@@ -37,9 +50,13 @@ export interface ServerDependencies {
   getRedisHealthStatus: typeof getRedisHealthStatus;
   configureBullMQRedisFactory: typeof configureBullMQRedisFactory;
   closeBullMQQueues: typeof closeBullMQQueues;
+  closeBullMQWorkers: typeof closeBullMQWorkers;
+  createVoteReconciliationQueue: typeof createVoteReconciliationQueue;
+  createVoteReconciliationWorker: typeof createVoteReconciliationWorker;
   createAuthModule: typeof createAuthModule;
   createRoomsModule: typeof createRoomsModule;
   createPollsModule: typeof createPollsModule;
+  createVotesModule: typeof createVotesModule;
   createApp: typeof createApp;
   createSocketServer: typeof createSocketServer;
   createHttpServer: (app: Express) => HttpServer;
@@ -56,9 +73,13 @@ const defaultDependencies: ServerDependencies = {
   getRedisHealthStatus,
   configureBullMQRedisFactory,
   closeBullMQQueues,
+  closeBullMQWorkers,
+  createVoteReconciliationQueue,
+  createVoteReconciliationWorker,
   createAuthModule,
   createRoomsModule,
   createPollsModule,
+  createVotesModule,
   createApp,
   createSocketServer,
   createHttpServer: (app: Express) => createServer(app),
@@ -170,6 +191,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     throw error;
   }
 
+  let ioRef: VoxoraSocketServer | null = null;
+  const bullmqQueues: Queue[] = [];
+  const bullmqWorkers: Worker[] = [];
+
   const authModule = deps.createAuthModule({
     env,
     logger,
@@ -181,7 +206,47 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     logger,
     tokenService: authModule.tokenService,
     rateLimiter: authModule.rateLimiter,
+    onMemberLeftRoom: async (roomId, userId) => {
+      if (ioRef) {
+        await evictUserFromRoomSockets(ioRef, roomId, userId);
+      }
+    },
   });
+
+  const shouldEnableBullMq =
+    Boolean(env.redisUrl && redisClient) &&
+    (env.nodeEnv !== 'test' || Boolean(options.deps?.createVoteReconciliationWorker));
+
+  let reconciliationDispatcher: BullMQVoteReconciliationDispatcher | undefined;
+  if (shouldEnableBullMq && env.redisUrl) {
+    const queue = deps.createVoteReconciliationQueue(env.redisUrl, logger);
+    bullmqQueues.push(queue);
+    reconciliationDispatcher = new BullMQVoteReconciliationDispatcher(queue);
+  }
+
+  const realtimePublisher = createSocketPollRealtimePublisher(() => ioRef);
+
+  const votesModule = deps.createVotesModule({
+    env,
+    logger,
+    redisClient,
+    tokenService: authModule.tokenService,
+    rateLimiter: authModule.rateLimiter,
+    roomMembershipReader: roomsModule.roomRepository,
+    ...(reconciliationDispatcher ? { reconciliationDispatcher } : {}),
+    realtimePublisher,
+  });
+
+  if (shouldEnableBullMq && env.redisUrl) {
+    const worker = deps.createVoteReconciliationWorker({
+      redisUrl: env.redisUrl,
+      logger,
+      processJob: async (jobData) => {
+        await votesModule.voteService.reconcilePollResults(jobData);
+      },
+    });
+    bullmqWorkers.push(worker);
+  }
 
   const pollsModule = deps.createPollsModule({
     env,
@@ -189,6 +254,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     tokenService: authModule.tokenService,
     rateLimiter: authModule.rateLimiter,
     roomMembershipReader: roomsModule.roomRepository,
+    onPollPublished: (poll) => votesModule.voteService.handlePollPublished(poll),
+    onPollClosed: (poll) => votesModule.voteService.handlePollClosed(poll),
   });
 
   const app = deps.createApp({
@@ -199,6 +266,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     authRouter: authModule.authRouter,
     roomsRouter: roomsModule.roomsRouter,
     pollsRouter: pollsModule.pollsRouter,
+    votesRouter: votesModule.votesRouter,
   });
 
   const httpServer = deps.createHttpServer(app);
@@ -207,8 +275,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     logger,
     tokenService: authModule.tokenService,
     socketRateLimiter: authModule.socketRateLimiter,
+    roomMembershipReader: roomsModule.roomRepository,
     requireOriginHeader: env.nodeEnv === 'production',
   });
+  ioRef = io;
 
   try {
     await listenHttpServer(httpServer, env.port, env.host);
@@ -219,6 +289,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   } catch (error) {
     logger.error({ err: error }, 'HTTP server failed to bind');
     await closeSocketServer(io).catch(() => undefined);
+    await deps.closeBullMQWorkers(bullmqWorkers, logger).catch(() => undefined);
+    await deps.closeBullMQQueues(bullmqQueues, logger).catch(() => undefined);
     await cleanupPartialStartup(deps, redisClient, mongoConnected, logger);
     throw error;
   }
@@ -266,7 +338,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
 
       await runStep(() => closeSocketServer(io));
       await runStep(() => closeHttpServer(httpServer));
-      await runStep(() => deps.closeBullMQQueues([], logger));
+      await runStep(() => deps.closeBullMQWorkers(bullmqWorkers, logger));
+      await runStep(() => deps.closeBullMQQueues(bullmqQueues, logger));
       await runStep(() => deps.disconnectRedis(redisClient, logger));
       await runStep(() => deps.disconnectMongoDB(logger));
 

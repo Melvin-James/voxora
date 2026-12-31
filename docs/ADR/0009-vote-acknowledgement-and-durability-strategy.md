@@ -1,62 +1,59 @@
 # 0009: Vote Acknowledgement and Redis-to-MongoDB Durability Strategy
 
-- **Status:** Proposed — Baseline Architecture Approved; Exact Acknowledgement Boundary and Managed Redis SLA Require Further Approval Before Voting Implementation
-- **Date:** 2026-12-29
+- **Status:** Accepted (Option A — Synchronous MongoDB Transactional Durability + Redis Contiguous-Watermark Live Aggregation)
+- **Date:** 2026-12-31
 
 ## Context / Problem
 
-Voxora must handle high-concurrency voting bursts without creating MongoDB single-document write contention, while maintaining strict one-vote-per-user-per-poll correctness and preventing silent vote loss (`docs/PROJECT_SPECIFICATION.md`, Section 7 and Section 22 item 5). The approved stack uses **node-redis** (`redis`), **BullMQ** (via BullMQ's `node-redis` adapter), and **Mongoose** (MongoDB Atlas).
+Voxora must enforce strict one-vote-per-user-per-poll invariants, maintain accurate aggregate tallies under concurrent voting and poll closure, recover cleanly from Redis restarts or key expiration, and avoid silent vote loss (`docs/PROJECT_SPECIFICATION.md` Sections 7 & 22).
 
-Per `docs/PROJECT_SPECIFICATION.md` Section 7.2, naive counter flushing (`GET -> MongoDB write -> DEL`) is explicitly prohibited because crashes, overlaps, key evictions, or retries can lose or double-count votes.
+Live inspection of the configured **Upstash Redis** instance (`upstash_version: 1.19.11`, Redis `8.4.0` protocol) established critical operational constraints:
+
+- `maxmemory`: `64.000 MB` with `maxmemory_policy: noeviction`
+- Administrative commands `CONFIG GET` / `INFO persistence` are disabled or return empty in the managed multi-tenant tier, so durable synchronous disk persistence (`appendfsync always`) cannot be verified or enforced by the application.
+
+Per `docs/PROJECT_SPECIFICATION.md`, naive counter flushing (`GET -> MongoDB write -> DEL`) is explicitly prohibited, and an unverified Redis write-behind buffer (Option B) cannot provide zero-loss durability under a un-verifiable managed persistence SLA and 64 MB memory ceiling.
 
 ## Alternatives Considered
 
-- **Option A — Synchronous Durable Write Before Acknowledgement + Redis Live Aggregation:**
-  - Persist an individual durable vote record (or write-ahead event) to MongoDB Atlas (enforcing a unique `(pollId, userId)` constraint) before acknowledging the vote, while updating Redis live aggregate counters and broadcasting room-scoped results via Socket.IO (or reconciling via BullMQ on transient Redis mismatch).
-  - **Pros:** Survives complete Redis data loss or restart once acknowledged; simplest recovery path.
-  - **Cons:** Higher MongoDB write load and tail latency per vote during bursts.
-- **Option B — Atomic Redis Acceptance + Durable BullMQ Enqueue Before Acknowledgement + Idempotent Batch Persistence:**
-  - An atomic Redis Lua script validates poll state/one-vote-per-user, increments live poll aggregates, and records a unique vote event / BullMQ job idempotently before acknowledging the vote; BullMQ workers asynchronously persist batched durable vote records and aggregates to MongoDB with idempotency keys and unique constraints.
-  - **Pros:** Very low vote-burst latency and reduced synchronous MongoDB write pressure.
-  - **Cons:** Cannot guarantee zero data loss if the managed Redis service experiences unpersisted memory loss, crash before disk fsync, or eviction prior to BullMQ worker completion; requires strict Redis persistence (`AOF`), `noeviction` policy, and queue/reconciliation monitoring.
+- **Option A (Selected) — MongoDB-First Transactional Acceptance + Redis Contiguous-Watermark Live Hash + BullMQ Reconciliation:**
+  - Advance `Poll.eventSequence` conditionally inside a MongoDB ACID transaction (`status: 'active'`) alongside inserting the durable `Vote` document (`unique (pollId, userId)`), commit MongoDB first as the authoritative linearization point, then apply the event atomically to Redis via contiguous-watermark Lua scripts and enqueue idempotent BullMQ reconciliation on gaps/misses.
+- **Option B (Rejected) — Redis-Buffered Acceptance + Deferred BullMQ Batch Flush:**
+  - Lower tail latency during bursts, but risks silently losing acknowledged votes if managed Redis drops un-fsynced memory or hits 64 MB `noeviction` errors before workers drain.
 
 ## Decision
 
-Adopt the following **baseline architectural rules** using `node-redis`, `BullMQ`, and `Mongoose`, while requiring explicit approval of the concrete durability boundary before implementing voting:
+Adopt **Option A** with bounded memory and strict sequence invariants:
 
-1. **No in-memory-only vote state and no naive `GET/write/DEL` flushing.**
-2. **Atomic single-vote enforcement** must execute server-side in Redis (via atomic Lua script) and be backed by unique constraints in MongoDB on durable vote records.
-3. **Idempotent BullMQ persistence:** Background workers must persist durable vote records/aggregates to MongoDB using idempotency keys / unique `(pollId, userId)` constraints so retries and duplicate job deliveries never double-count votes.
-4. **Result versioning & graceful shutdown:** Broadcasts carry monotonic version/sequence metadata so clients ignore stale updates; graceful shutdown drains active BullMQ workers before closing Redis and MongoDB connections.
+1. **Authoritative Linearization Point (MongoDB Transaction):**
+   - `Poll` documents (`backend/src/modules/polls/models/poll.model.ts`) store a required non-negative `eventSequence` (default `0`, legacy missing documents normalized as `0`).
+   - Transitions advance `eventSequence` monotonically: draft creation = `0`, draft edits = unchanged, `publish` = `1`, each accepted vote (`POST /api/v1/rooms/:roomId/polls/:pollId/votes`) = `+1`, and `close` (`POST /api/v1/rooms/:roomId/polls/:pollId/close`) = `+1`.
+   - Vote submission executes inside `runInMongoTransaction`: conditionally update `Poll` where `{ _id: pollId, roomId, status: 'active', 'options._id': optionId }` (`$inc: { eventSequence: 1 }`) and insert `Vote` (`{ pollId, roomId, userId, optionId, eventSequence }`). Duplicate `(pollId, userId)` errors abort the entire transaction so no orphaned sequence increment is committed (`409 VOTE_ALREADY_CAST`), and concurrent closure serializes cleanly (`409 POLL_CLOSED`).
 
-### Aspects Requiring Further Approval Before Voting Implementation
+2. **Bounded Redis Live Projection (Zero Per-Voter Sets):**
+   - Redis stores **no per-voter user ID sets**. Each active or recently closed poll uses at most one Hash key `voxora:poll:{pollId}:results` (`{pollId}` hash-tag) with fields `watermark`, `status`, `total`, and `opt:<optionId>`.
+   - TTLs keep Redis memory bounded: **604,800s (7 days)** for active polls (refreshed on contiguous updates/rebuilds) and **86,400s (24 hours)** for closed polls.
 
-Because zero data loss cannot be claimed without an explicit infrastructure persistence SLA and write-path choice, the following must be approved prior to implementing the voting feature:
+3. **Contiguous Sequence Watermark Invariant & Lua Scripts:**
+   - Implemented in `backend/src/modules/votes/stores/redisVoteResults.store.ts` (`APPLY_VOTE_IF_CONTIGUOUS_LUA`, `APPLY_CLOSE_IF_CONTIGUOUS_LUA`, `SET_REBUILT_RESULTS_LUA`):
+     - Watermark `W` guarantees every durable event up to sequence `W` is reflected **exact-once**.
+     - `seq <= watermark` -> `ALREADY_APPLIED` (idempotent no-op).
+     - `seq == watermark + 1` -> `APPLIED` (atomically increments option + total and advances `watermark`).
+     - `seq > watermark + 1` -> `GAP_DETECTED` (does **not** mutate counts or advance watermark; triggers snapshot rebuild).
+     - Missing hash -> `NEEDS_REBUILD` (never assumes zero counts for an uncached key).
+     - Rebuilds use `SET_REBUILT_RESULTS_LUA` (`ALREADY_NEWER` / `KEPT_NEWER` protection when `existingWatermark >= rebuiltWatermark`) so stale rebuilds cannot overwrite newer contiguous updates.
 
-1. **Acknowledgement boundary:** Select **Option A** (synchronous MongoDB durable vote write before client ack) vs. **Option B** (atomic Redis Lua acceptance + BullMQ durable queue commit before client ack).
-2. **Managed Redis durability SLA & configuration:** Confirm provider AOF/RDB persistence settings, `appendfsync` policy, backup/replication guarantees, memory limits, and `noeviction` eviction policy.
-3. **Poll closure serialization & late votes:** Define the atomic lock/state transition between poll closing and in-flight vote submissions.
-4. **Maximum acceptable MongoDB persistence lag & reconciliation:** Define batch window/flush SLA and periodic or on-close reconciliation between durable MongoDB vote records and Redis live counters.
+4. **Authoritative Snapshot Rebuild & HTTP Fallback:**
+   - `buildAuthoritativeSnapshotFromMongo(roomId, pollId)` reads the Poll and aggregates matching Votes (`eventSequence <= poll.eventSequence`) inside a single MongoDB snapshot transaction using the covered index `{ pollId: 1, eventSequence: 1, optionId: 1 }`, coalesced via an in-process single-flight map (`singleFlightRebuilds`) cleared in `finally`.
+   - If Redis is unavailable, evicted/full, or stale (`result.resultVersion < eventSequence`), `POST .../votes` and `GET .../results` fall back transparently to the authoritative MongoDB snapshot rather than returning stale counts or failing post-commit reads.
 
-## Intended Guarantees and Failure Behavior
+5. **Best-Effort BullMQ Recovery (`vote-reconciliation`):**
+   - `BullMQVoteReconciliationDispatcher` (`backend/src/modules/votes/jobs/voteReconciliation.job.ts`) enqueues idempotent `reconcile-poll-results` jobs with deterministic hyphenated IDs (`reconcile-${pollId}-${eventSequence}`) on Redis `GAP_DETECTED` or post-commit cache sync errors. Workers invoke `reconcilePollResults` and drain cleanly on shutdown via `closeBullMQWorkers`.
 
-- **Intended Guarantees (within chosen SLA):**
-  - A user cannot successfully record more than one vote per poll (unless future poll rules explicitly permit vote changes).
-  - Duplicate or retried vote requests / BullMQ jobs are idempotent and do not inflate option counts.
-  - Results broadcast to room members reflect validated server state, not untrusted client counts.
-  - **No zero-data-loss guarantee is claimed** for Redis-buffered votes prior to MongoDB persistence unless synchronous MongoDB writes (Option A) or verified synchronous Redis persistence + replication (Option B SLA) is approved and tested.
-- **Failure Behavior:**
-  - **Redis unavailable during vote submission:** Fail closed (reject the vote with a transient service error rather than falling back to unsafe uncoordinated state or falsely acknowledging acceptance).
-  - **MongoDB unavailable during BullMQ worker execution:** BullMQ retains the job and retries with exponential backoff; live Redis state continues serving reads until MongoDB recovers or dead-letter thresholds trigger alerts.
-  - **Worker crash mid-batch:** BullMQ detects stalled jobs and re-delivers them; idempotent MongoDB upserts/unique constraints prevent double-counting.
-  - **Redis cache eviction/cold restart after MongoDB persistence:** Live aggregates can be rebuilt/reconciled from durable MongoDB vote records.
+6. **Backend-Enforced Results Visibility:**
+   - `formatResultsForViewer` (`backend/src/modules/votes/votes.dtos.ts`) and `createSocketPollRealtimePublisher` (`backend/src/infrastructure/socket/socketServer.ts`) enforce the visibility rules uniformly: `draft` polls hide results, active polls withhold `resultVersion`/`totalVotes`/option counts & percentages (`null`) from non-owner non-voters and exclude their sockets from active `poll:results:updated` deliveries, room owners always see live active tallies, and `closed` polls reveal final tallies to all authorized room members.
 
 ## Consequences and Trade-offs
 
-- **Pros:** Enforces correctness-first boundaries, aligns BullMQ (`createNodeRedisClient`) with `node-redis` and Mongoose, and prevents accidental data-loss bugs from naive Redis counter designs.
-- **Cons / Trade-offs:** Requires additional reconciliation and failure-path testing; leaves final Option A vs. Option B choice open until managed Redis provider capabilities and load targets are finalized.
-
-## Implementation Implications
-
-- During scaffolding, establish only the `node-redis` connection module, `BullMQ` queue/worker foundation (`backend/src/infrastructure/queue/`), `Mongoose` connection module, and safe graceful shutdown hooks.
-- Do not implement vote endpoints, Lua scripts, or vote queues until the open approval items above are resolved.
+- **Guarantees:** Accepted votes (`201 Created`) are durable in MongoDB Atlas prior to HTTP acknowledgement, strictly one-vote-per-user, immune to Redis restarts/eviction/out-of-order updates, and serialized with poll closure.
+- **Trade-offs:** Each accepted vote incurs one MongoDB transaction RTT alongside the post-commit Redis Lua update (`O(1)` key size, zero per-voter Redis sets), trading micro-batch throughput for verifiable zero-loss durability within Upstash's 64 MB free-tier constraints.

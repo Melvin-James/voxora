@@ -1,4 +1,5 @@
-import mongoose, { type QueryFilter } from 'mongoose';
+import mongoose, { type ClientSession, type QueryFilter } from 'mongoose';
+import { runInMongoTransaction } from '../../../database/mongodb/mongooseClient.js';
 import { UserModel } from '../../auth/models/user.model.js';
 import { PollModel, type PollDocument } from '../models/poll.model.js';
 import {
@@ -27,10 +28,12 @@ type LeanPollRecord = Pick<
   | 'closedAt'
   | 'createdAt'
   | 'updatedAt'
->;
+> & {
+  eventSequence?: number;
+};
 
 const POLL_SELECT_FIELDS =
-  '_id roomId createdBy question options status publishedAt closedAt createdAt updatedAt';
+  '_id roomId createdBy question options status eventSequence publishedAt closedAt createdAt updatedAt';
 
 function mapPollRecord(doc: LeanPollRecord, creatorDisplayName: string): PollEntity {
   const creatorId = doc.createdBy.toString();
@@ -47,6 +50,7 @@ function mapPollRecord(doc: LeanPollRecord, creatorDisplayName: string): PollEnt
       text: option.text,
     })),
     status: doc.status as PollStatus,
+    eventSequence: typeof doc.eventSequence === 'number' ? doc.eventSequence : 0,
     publishedAt: doc.publishedAt ?? null,
     closedAt: doc.closedAt ?? null,
     createdAt: doc.createdAt,
@@ -54,9 +58,24 @@ function mapPollRecord(doc: LeanPollRecord, creatorDisplayName: string): PollEnt
   };
 }
 
+export type PollMongoTransactionRunner = <T>(
+  work: (session: ClientSession) => Promise<T>,
+) => Promise<T>;
+
 export class MongoosePollRepository implements PollRepository {
-  private async getCreatorDisplayName(creatorId: mongoose.Types.ObjectId): Promise<string> {
-    const user = await UserModel.findById(creatorId).select('displayName').lean().exec();
+  constructor(
+    private readonly runTransaction: PollMongoTransactionRunner = runInMongoTransaction,
+  ) {}
+
+  private async getCreatorDisplayName(
+    creatorId: mongoose.Types.ObjectId,
+    session?: ClientSession,
+  ): Promise<string> {
+    const query = UserModel.findById(creatorId).select('displayName').lean();
+    if (session) {
+      query.session(session);
+    }
+    const user = await query.exec();
     return user?.displayName ?? 'Room Owner';
   }
 
@@ -95,6 +114,7 @@ export class MongoosePollRepository implements PollRepository {
         text,
       })),
       status: 'draft',
+      eventSequence: 0,
       publishedAt: null,
       closedAt: null,
     });
@@ -287,6 +307,9 @@ export class MongoosePollRepository implements PollRepository {
           status: 'active',
           publishedAt: now,
         },
+        $inc: {
+          eventSequence: 1,
+        },
       },
       { returnDocument: 'after', runValidators: true },
     )
@@ -333,44 +356,50 @@ export class MongoosePollRepository implements PollRepository {
     const roomObjectId = new mongoose.Types.ObjectId(roomId);
     const pollObjectId = new mongoose.Types.ObjectId(pollId);
 
-    const updatedDoc = await PollModel.findOneAndUpdate(
-      {
-        _id: pollObjectId,
-        roomId: roomObjectId,
-        status: 'active',
-      },
-      {
-        $set: {
-          status: 'closed',
-          closedAt: now,
+    return this.runTransaction(async (session) => {
+      const updatedDoc = await PollModel.findOneAndUpdate(
+        {
+          _id: pollObjectId,
+          roomId: roomObjectId,
+          status: 'active',
         },
-      },
-      { returnDocument: 'after', runValidators: true },
-    )
-      .select(POLL_SELECT_FIELDS)
-      .lean()
-      .exec();
+        {
+          $set: {
+            status: 'closed',
+            closedAt: now,
+          },
+          $inc: {
+            eventSequence: 1,
+          },
+        },
+        { session, returnDocument: 'after', runValidators: true },
+      )
+        .select(POLL_SELECT_FIELDS)
+        .lean()
+        .exec();
 
-    if (updatedDoc) {
-      const displayName = await this.getCreatorDisplayName(updatedDoc.createdBy);
+      if (updatedDoc) {
+        const displayName = await this.getCreatorDisplayName(updatedDoc.createdBy, session);
+        return {
+          status: 'updated',
+          poll: mapPollRecord(updatedDoc, displayName),
+        };
+      }
+
+      const existing = await PollModel.findOne({ _id: pollObjectId, roomId: roomObjectId })
+        .select('status')
+        .session(session)
+        .lean()
+        .exec();
+
+      if (!existing) {
+        return { status: 'not_found' };
+      }
+
       return {
-        status: 'updated',
-        poll: mapPollRecord(updatedDoc, displayName),
+        status: 'invalid_transition',
+        currentStatus: existing.status as PollStatus,
       };
-    }
-
-    const existing = await PollModel.findOne({ _id: pollObjectId, roomId: roomObjectId })
-      .select('status')
-      .lean()
-      .exec();
-
-    if (!existing) {
-      return { status: 'not_found' };
-    }
-
-    return {
-      status: 'invalid_transition',
-      currentStatus: existing.status as PollStatus,
-    };
+    });
   }
 }
