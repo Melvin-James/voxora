@@ -1,5 +1,6 @@
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
-import express, { type Express } from 'express';
+import express, { type Express, type Router } from 'express';
 import helmet from 'helmet';
 import { API_ROUTES } from './common/constants/apiRoutes.js';
 import { ERROR_CODES } from './common/constants/errorCodes.js';
@@ -18,11 +19,13 @@ export interface CreateAppOptions {
   logger: AppLogger;
   checkMongoHealth: () => Promise<DependencyStatus>;
   checkRedisHealth: () => Promise<DependencyStatus>;
+  authRouter?: Router;
   configureExtraRoutes?: (app: Express) => void;
 }
 
 export function createApp(options: CreateAppOptions): Express {
-  const { env, logger, checkMongoHealth, checkRedisHealth, configureExtraRoutes } = options;
+  const { env, logger, checkMongoHealth, checkRedisHealth, authRouter, configureExtraRoutes } =
+    options;
   const app = express();
 
   app.disable('x-powered-by');
@@ -49,6 +52,7 @@ export function createApp(options: CreateAppOptions): Express {
 
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+  app.use(cookieParser());
   app.use(createRequestLogger(logger));
 
   app.use(
@@ -60,6 +64,10 @@ export function createApp(options: CreateAppOptions): Express {
       checkRedisHealth,
     }),
   );
+
+  if (authRouter) {
+    app.use(API_ROUTES.AUTH_BASE, authRouter);
+  }
 
   if (configureExtraRoutes) {
     configureExtraRoutes(app);

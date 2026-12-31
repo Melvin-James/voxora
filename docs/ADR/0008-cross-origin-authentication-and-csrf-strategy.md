@@ -1,58 +1,48 @@
 # 0008: Cross-Origin Authentication and CSRF Strategy
 
-- **Status:** Proposed — Baseline Strategy Defined; Concrete Delivery and CSRF Parameters Require Approval Before Auth Implementation
-- **Date:** 2026-12-29
+- **Status:** Accepted
+- **Date:** 2026-12-30
 
 ## Context / Problem
 
-Voxora's frontend SPA will be deployed on **Vercel** and its backend API/Socket.IO server on **Render**, which by default reside on different registrable domains (cross-site origins). `docs/PROJECT_SPECIFICATION.md` (Section 8 and Section 22 item 8) mandates JWT authentication with refresh-token rotation and secure cookie transport, while requiring explicit protection against XSS token theft and Cross-Site Request Forgery (CSRF).
+Voxora's frontend SPA will be deployed on **Vercel** and its backend API/Socket.IO server on **Render**, which by default reside on separate registrable domains (cross-site origins). `docs/PROJECT_SPECIFICATION.md` (Section 8 and Section 22 item 8) mandates JWT authentication with refresh-token rotation and secure cookie transport, while requiring explicit protection against XSS token theft and Cross-Site Request Forgery (CSRF).
 
 ## Alternatives Considered
 
-- **Option A — `HttpOnly` Refresh Cookie + In-Memory Short-Lived Access JWT + CSRF Defense for Cookie-Authenticated Endpoints:**
-  - Refresh token is stored in an `HttpOnly`, `Secure` cookie (`SameSite=None` if cross-site Vercel/Render domains remain separate, or `SameSite=Lax` if custom subdomains share a registrable domain) and hashed in MongoDB for rotation and reuse detection.
-  - Access JWT stays in memory on the client (never `localStorage`) and is sent via `Authorization: Bearer <token>` on API/Socket requests; cookie-using auth endpoints (`/refresh`, `/logout`) enforce CSRF defenses.
+- **Option A — `HttpOnly` Refresh Cookie + In-Memory Short-Lived Access JWT + Signed `HttpOnly` CSRF Cookie + `X-CSRF-Token` Header + Strict Origin Validation:**
+  - Refresh token (`voxora_refresh`) is stored in an `HttpOnly` cookie (`SameSite=None; Secure` in production for cross-site Vercel/Render, or configurable `SameSite=Lax` when custom same-site subdomains are used, and `SameSite=Lax` in local `http://localhost` development). Only an HMAC-SHA256 hash of the refresh token is stored in MongoDB for rotation and reuse detection.
+  - Access JWT (15-minute TTL, HS256, `sub`, `jti`, `iss`, `aud`, `iat`, `exp`) stays in frontend application memory only (never `localStorage`, `sessionStorage`, or IndexedDB) and is sent via `Authorization: Bearer <token>` on HTTP requests and `auth: { token }` on Socket.IO handshakes.
+  - Because browser JavaScript on `*.vercel.app` cannot read cookies set by `*.onrender.com` via `document.cookie`, and page refreshes clear in-memory state, `GET /api/v1/auth/csrf` (alongside `/login`, `/verify-email`, and `/refresh`) issues a random `csrfToken` paired with an HMAC-signed `HttpOnly` `voxora_csrf` cookie, returning `{ csrfToken }` only over explicit allowlisted CORS responses. Cookie-authenticated mutating endpoints (`/refresh`, `/logout`, `/logout-all`) enforce strict `Origin`/`Referer` allowlisting and constant-time verification between `X-CSRF-Token` and the `voxora_csrf` cookie.
+  - Immediate revocation is enforced in Redis via `auth:revoked:jti:{jti}` (on `logout`) and `auth:revoked:user:{userId}` cutoff timestamps (on `logout-all`) with TTL matching the access token lifetime.
 - **Option B — Both Access and Refresh Tokens in `HttpOnly` Cookies + Full CSRF Token Enforcement:**
-  - Eliminates access token exposure to JS entirely, but requires CSRF token protection on **every** state-changing HTTP endpoint (`POST`, `PUT`, `PATCH`, `DELETE`), careful Socket.IO handshake cookie/origin validation, and is impacted by third-party cookie restrictions if Vercel and Render remain on separate sites.
+  - Eliminates access-token JS visibility entirely, but requires CSRF tokens on every state-changing HTTP endpoint across the whole API, complicates Socket.IO handshake cookie propagation across cross-origin domains, and exposes every API mutation to third-party cookie restrictions.
 - **Option C — Storing JWTs in `localStorage`:**
-  - Rejected because persistent browser storage exposes long-lived or bearer tokens to any XSS vulnerability (`docs/PROJECT_SPECIFICATION.md`, Section 8.1).
+  - Rejected because persistent browser storage exposes bearer/refresh credentials to any XSS payload (`docs/PROJECT_SPECIFICATION.md`, Section 8.1).
 
 ## Decision
 
-Establish the following **baseline authentication and CSRF architecture**, while explicitly deferring concrete token-delivery/CSRF implementation details for approval prior to the auth feature branch:
+Adopt **Option A** as Voxora's authentication, session, and CSRF architecture:
 
-1. **Refresh tokens** must use `HttpOnly`, `Secure` cookies, store only cryptographic hashes in MongoDB, rotate on every refresh, and revoke the token family upon reuse detection.
-2. **CORS and Credentials:** Express and Socket.IO must use an explicit trusted-origin allowlist (no wildcard `*` with credentials) and `credentials: true`.
-3. **CSRF Defense:** Any cookie-authenticated state-changing HTTP endpoint must enforce explicit CSRF protection (origin/host validation plus CSRF token or double-submit/synchronizer mechanism); CORS alone is never relied upon for CSRF mitigation.
-4. **Socket.IO Handshake:** Socket connections must validate origin and authenticate the handshake server-side without trusting client-supplied identity fields.
+1. **Access Tokens:** Short-lived JWTs (`15m` default, `HS256` with `>= 32`-byte secret), verified for signature, algorithm, `iss`, `aud`, `exp`, and Redis `jti`/user-level revocation. Held strictly in frontend memory and sent via `Authorization: Bearer <token>` (HTTP) and `auth: { token }` (Socket.IO).
+2. **Refresh Tokens & Rotation:** `256`-bit CSPRNG opaque refresh tokens (`7d` default), stored as HMAC-SHA256 hashes in MongoDB `refresh_sessions` with `familyId` tracking. Every `POST /api/v1/auth/refresh` atomically rotates the token; presenting an already-rotated or revoked token triggers **reuse detection**, revoking the entire session family and forcing re-authentication.
+3. **Cookie Configuration:** `voxora_refresh` (`HttpOnly`, `Path=/api/v1/auth`) and `voxora_csrf` (`HttpOnly`, `Path=/api/v1/auth`) use `Secure: true; SameSite=None` in production by default (overridable via `COOKIE_SAME_SITE` and `COOKIE_DOMAIN` for custom same-site subdomains) and `Secure: false; SameSite=Lax` in local HTTP development.
+4. **Cross-Origin CSRF Defense:** `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, and `POST /api/v1/auth/logout-all` validate both:
+   - `Origin` (or `Referer` fallback when `Origin` is absent) against the explicit `CORS_ORIGIN` allowlist (failing closed with `403 CSRF_FORBIDDEN`).
+   - Constant-time HMAC match between the `X-CSRF-Token` request header and the `HttpOnly` `voxora_csrf` cookie.
+5. **Logout & Revocation:** `logout` revokes the current refresh session, blacklists the current access `jti` in Redis, and clears cookies idempotently. `logout-all` revokes all active refresh sessions for the user, records a Redis user-cutoff timestamp so existing access tokens across all devices fail immediately, and clears cookies.
+6. **Socket.IO Handshake:** Reuses the exact HTTP access-token verification + Redis revocation service, validates trusted origins, populates `socket.data.user`, and rejects missing, expired, invalid, or revoked credentials.
 
-### Aspects Requiring Further Approval Before Auth Implementation
+## Reasons and Trade-offs
 
-The following decisions cannot be finalized safely until production hosting domains and threat-model trade-offs are approved:
+- **Pros:**
+  - Keeps bearer tokens out of `localStorage`/`sessionStorage`, mitigates XSS impact with short 15m lifetimes and immediate Redis revocation on logout/logout-all, and solves cross-origin Vercel/Render CSRF cleanly without relying on cross-domain `document.cookie` reads.
+  - Configurable `COOKIE_SAME_SITE` / `COOKIE_DOMAIN` enables effortless migration to first-party `SameSite=Lax` cookies once custom subdomains under a single registrable domain are provisioned.
+- **Cons / Trade-offs:**
+  - Requires one extra `GET /api/v1/auth/csrf` round-trip when restoring a session after a browser refresh (if no CSRF token is currently in memory).
+  - If Vercel and Render remain on separate registrable domains (`*.vercel.app` and `*.onrender.com`), strict browser third-party cookie blocking (e.g., Safari ITP) may block `SameSite=None` cookies, requiring custom same-site subdomains in production for maximum browser reliability.
 
-- **Access token transport:** In-memory `Authorization: Bearer` header (Option A) vs. `HttpOnly` cookie for access tokens as well (Option B).
-- **Custom same-site domain strategy:** Provisioning custom subdomains under one registrable domain (enabling `SameSite=Lax` first-party cookies) vs. relying on separate Vercel/Render default domains (`SameSite=None; Secure`, subject to browser third-party cookie policies).
-- **Exact CSRF pattern:** Synchronizer token, double-submit cookie, or custom-header + `Origin`/`Sec-Fetch-Site` policy paired with the chosen access-token transport.
-- **Immediate access-token revocation:** Whether logout/suspension requires Redis-backed `jti` revocation checks on every protected request vs. short access-token TTL + refresh revocation.
+## Consequences
 
-## Intended Guarantees and Failure Behavior
-
-- **Intended Guarantees:**
-  - Refresh tokens are inaccessible to client-side JavaScript (`HttpOnly`) and never stored in plaintext on the server.
-  - Refresh-token replay triggers reuse detection and invalidates the compromised session family.
-  - Cross-origin requests from untrusted origins are rejected by CORS, `Origin` checks, and CSRF enforcement.
-- **Failure Behavior:**
-  - Missing, expired, or invalid credentials fail closed (`401 Unauthorized` on HTTP; rejected handshake/error on Socket.IO).
-  - Missing or mismatched CSRF token or untrusted `Origin` on cookie-authenticated mutations fails closed (`403 Forbidden`).
-  - If browsers block third-party `SameSite=None` cookies across separate Vercel/Render default domains, silent refresh will fail and require re-authentication unless custom same-site subdomains are configured.
-  - Auth endpoints are rate-limited to mitigate brute-force and refresh-flood attacks.
-
-## Consequences and Trade-offs
-
-- **Pros:** Establishes strict server-side identity boundaries, prevents `localStorage` token leakage, and avoids premature security assumptions before domain topology is finalized.
-- **Cons / Trade-offs:** Leaves the auth feature blocked on an explicit domain/CSRF sign-off; cross-site cookies on default Vercel/Render domains may require custom domains in production for reliable mobile/Safari behavior.
-
-## Implementation Implications
-
-- During scaffolding, implement **zero** auth endpoints, JWT logic, or bypasses; only configure explicit CORS origin parsing, cookie/credential readiness, centralized error types, and Socket.IO initialization boundaries.
-- Before starting the authentication feature branch, finalize the pending options above in a follow-up ADR or update to this record.
+- `backend/src/config/env.ts` validates `JWT_ACCESS_SECRET`, `REFRESH_TOKEN_HMAC_SECRET`, `CSRF_HMAC_SECRET`, `COOKIE_SAME_SITE`, and optional `COOKIE_DOMAIN`.
+- `backend/src/modules/auth/` implements token generation/verification, atomic refresh rotation with reuse detection, Redis `jti`/user revocation, and CSRF middleware.
+- `frontend/src/features/auth/` stores `accessToken` and `csrfToken` only in non-persisted Redux memory, implements an async refresh mutex in `baseApi`, and connects Socket.IO only while authenticated.

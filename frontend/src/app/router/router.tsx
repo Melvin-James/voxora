@@ -1,7 +1,16 @@
 import { createBrowserRouter, type RouteObject } from 'react-router';
+import { GuestOnlyRoute } from '@/features/auth/components/GuestOnlyRoute';
+import { ProtectedRoute } from '@/features/auth/components/ProtectedRoute';
 import { AppLayout } from '@/layouts/AppLayout';
 import { LandingPage } from '@/pages/LandingPage';
-import { LazyNotFoundPage, LazyStatusPage } from './lazyPages';
+import {
+  LazyDashboardPage,
+  LazyLoginPage,
+  LazyNotFoundPage,
+  LazyRegisterPage,
+  LazyStatusPage,
+  LazyVerifyEmailPage,
+} from './lazyPages';
 
 export const routes: RouteObject[] = [
   {
@@ -15,6 +24,32 @@ export const routes: RouteObject[] = [
       {
         path: 'status',
         element: <LazyStatusPage />,
+      },
+      {
+        element: <GuestOnlyRoute />,
+        children: [
+          {
+            path: 'register',
+            element: <LazyRegisterPage />,
+          },
+          {
+            path: 'verify-email',
+            element: <LazyVerifyEmailPage />,
+          },
+          {
+            path: 'login',
+            element: <LazyLoginPage />,
+          },
+        ],
+      },
+      {
+        element: <ProtectedRoute />,
+        children: [
+          {
+            path: 'dashboard',
+            element: <LazyDashboardPage />,
+          },
+        ],
       },
       {
         path: '*',

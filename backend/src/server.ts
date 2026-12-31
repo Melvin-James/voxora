@@ -22,6 +22,7 @@ import {
   createSocketServer,
   type VoxoraSocketServer,
 } from './infrastructure/socket/socketServer.js';
+import { createAuthModule } from './modules/auth/auth.module.js';
 
 export interface ServerDependencies {
   validateEnv: typeof validateEnv;
@@ -34,6 +35,7 @@ export interface ServerDependencies {
   getRedisHealthStatus: typeof getRedisHealthStatus;
   configureBullMQRedisFactory: typeof configureBullMQRedisFactory;
   closeBullMQQueues: typeof closeBullMQQueues;
+  createAuthModule: typeof createAuthModule;
   createApp: typeof createApp;
   createSocketServer: typeof createSocketServer;
   createHttpServer: (app: Express) => HttpServer;
@@ -50,6 +52,7 @@ const defaultDependencies: ServerDependencies = {
   getRedisHealthStatus,
   configureBullMQRedisFactory,
   closeBullMQQueues,
+  createAuthModule,
   createApp,
   createSocketServer,
   createHttpServer: (app: Express) => createServer(app),
@@ -161,17 +164,27 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     throw error;
   }
 
+  const authModule = deps.createAuthModule({
+    env,
+    logger,
+    redisClient,
+  });
+
   const app = deps.createApp({
     env,
     logger,
     checkMongoHealth: () => deps.getMongoHealthStatus(Boolean(env.mongodbUri)),
     checkRedisHealth: () => deps.getRedisHealthStatus(redisClient, Boolean(env.redisUrl)),
+    authRouter: authModule.authRouter,
   });
 
   const httpServer = deps.createHttpServer(app);
   const io = deps.createSocketServer(httpServer, {
     corsOrigins: env.corsOrigins,
     logger,
+    tokenService: authModule.tokenService,
+    socketRateLimiter: authModule.socketRateLimiter,
+    requireOriginHeader: env.nodeEnv === 'production',
   });
 
   try {

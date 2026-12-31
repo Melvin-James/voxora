@@ -1,6 +1,6 @@
 # Voxora Socket.IO Events
 
-This document describes the established Socket.IO integration boundaries for **Voxora**.
+This document describes the Socket.IO real-time integration, handshake authentication, rate limiting, and client lifecycle for **Voxora**.
 
 For complete real-time security, durability, and client reconciliation requirements, see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
 
@@ -8,37 +8,48 @@ For complete real-time security, durability, and client reconciliation requireme
 
 Socket.IO acts strictly as the bidirectional real-time transport layer—never as durable storage or an unvalidated source of truth.
 
-During application scaffolding, clean server and client initialization boundaries were established without inventing product-specific events:
-
 - **Backend (`backend/src/infrastructure/socket/`):**
-  - `socketServer.ts` (`createSocketServer`) attaches Socket.IO to the Node.js `http.Server` with explicit CORS allowlist validation (`CORS_ORIGIN`, `credentials: true`), structured connection/disconnect/error logging, and a dedicated handshake middleware boundary where server-side authentication will be enforced before real-time feature channels are enabled.
-  - `socketEvents.ts` holds centralized lifecycle constants (`SOCKET_LIFECYCLE_EVENTS`) and placeholder typed event maps (`ClientToServerEvents`, `ServerToClientEvents`, `InterServerEvents`, `SocketData`).
-- **Frontend (`frontend/src/services/socket/`):**
-  - `socketClient.ts` initializes `socket.io-client` lazily with `autoConnect: false` and `withCredentials: true` so connections never open automatically before auth/feature wiring.
-  - `socketEvents.ts` centralizes client-side lifecycle constants and placeholder typed event maps, paired with `uiSlice` (`socketStatus`) in Redux.
+  - `socketServer.ts` (`createSocketServer`) attaches Socket.IO to the Node.js `http.Server`, validates `CORS_ORIGIN` (`credentials: true`), enforces server-side handshake authentication and rate limiting, and exposes `system:error` notifications on event-rate violations.
+  - `socketEvents.ts` holds centralized lifecycle constants (`SOCKET_LIFECYCLE_EVENTS`) and typed event maps (`ClientToServerEvents`, `ServerToClientEvents`, `InterServerEvents`, `SocketData`).
+- **Frontend (`frontend/src/services/socket/` & `frontend/src/hooks/useAuthenticatedSocket.ts`):**
+  - `socketClient.ts` initializes `socket.io-client` lazily with `autoConnect: false` and `withCredentials: true`.
+  - `useAuthenticatedSocket` connects ONLY once an in-memory `accessToken` is established (`auth: { token }`), updates `socket.auth.token` across token refreshes, and disconnects immediately upon logout or session expiry. Access tokens are never placed in query strings or URLs.
 
-## Authentication and Authorization Overview
+## Handshake Authentication & Security Enforcement
 
-- Authentication is **not yet implemented** in the scaffolded socket handshake; no feature events or namespaces are exposed yet.
-- Future real-time features must authenticate the handshake server-side, validate every event payload with Zod, enforce room membership/role checks before joining or emitting to rooms, apply rate limits and payload caps, and never bypass auth checks.
+Every incoming Socket.IO handshake executes `io.use(...)` before admitting a connection:
 
-## Planned Event Categories (High Level)
+1. **Origin Validation:** Inspects `handshake.headers.origin` against `CORS_ORIGIN` allowlist (required in production; validated whenever present). Untrusted origins are rejected with `CORS_FORBIDDEN`.
+2. **Handshake IP Rate Limit:** Consumes `rl:socket:handshake:ip:{ip}` (`20 / 60s` default) via `SocketRateLimiter`. Excess connection attempts are rejected with `RATE_LIMIT_EXCEEDED`.
+3. **Bearer Access Token Extraction:** Reads `socket.handshake.auth.token` only (never query params or client-supplied user IDs). Missing tokens are rejected with `UNAUTHORIZED`.
+4. **Shared JWT & Revocation Verification:** Reuses `TokenService.verifyAccessToken(token)` — identical to HTTP middleware (`HS256`, `iss`, `aud`, `exp`, plus Redis `auth:revoked:jti:{jti}` and `auth:revoked:user:{userId}` checks). Rejected credentials return `TOKEN_INVALID`, `TOKEN_EXPIRED`, or `TOKEN_REVOKED`.
+5. **Verified Identity Binding:** Populates `socket.data.user` (`{ userId, email, displayName, jti, iat, exp }`) and `socket.data.requestId` (`socket.id`) for downstream feature handlers.
 
-When feature implementation begins, the centralized typed Socket.IO contract will cover four high-level categories:
+## Event Rate Limiting (`socket.use`)
 
-1. **Connection & Room Membership**
-2. **Polling & Live Results**
-3. **Chat & Typing Indicators**
-4. **System & Connection Status**
+Every connected socket enforces both **per-user** (shared across all active connections for a user) and **per-socket** rate limits on incoming events via `SocketRateLimiter.consumeEvent(userId, socket.id)`:
 
-## Event Documentation
+- **Per-user limit (`rl:socket:user:{userId}`):** `60` events per `10s` (configurable).
+- **Per-socket limit (`rl:socket:conn:{socketId}`):** `30` events per `10s` (configurable).
+- When exceeded, the server emits `system:error` (`{ code: "RATE_LIMIT_EXCEEDED", message, retryAfterSeconds }`) to the socket and rejects event delivery (`next(new Error('RATE_LIMIT_EXCEEDED'))`).
+- In production, if Redis is unreachable, event rate limiting fails closed with `system:error` (`SERVICE_UNAVAILABLE`).
 
-**Status: Pending.**
+## Implemented System & Lifecycle Events
 
-No product-specific Socket.IO events or payload contracts have been finalized or implemented yet. Exact event names, schemas, acknowledgements, versioning/sequence metadata, and reconnect recovery contracts will be documented here with their respective feature specifications.
+| Event | Direction | Purpose / Payload |
+| --- | --- | --- |
+| `connection` / `connect` | Built-in | Authenticated socket established |
+| `disconnect` | Built-in | Socket closed cleanly or dropped |
+| `connect_error` | Client | Handshake rejection or transport failure |
+| `system:error` | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }` |
+
+## Pending Feature Events
+
+Product-specific event families (`room:*`, `poll:*`, `vote:*`, `chat:*`, `presence:*`) are intentionally **not** exposed yet and will be added on their respective feature branches.
 
 ## Related Documentation
 
 - [Project & Engineering Specification](./PROJECT_SPECIFICATION.md)
 - [Architecture Overview](./ARCHITECTURE.md)
 - [API Documentation](./API_DOCUMENTATION.md)
+- [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)

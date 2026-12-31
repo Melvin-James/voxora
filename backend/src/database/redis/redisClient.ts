@@ -3,7 +3,18 @@ import type { DependencyStatus } from '../../common/types/api.js';
 import type { AppLogger } from '../../infrastructure/logger/logger.js';
 
 function instantiateRedisClient(url: string) {
-  return createClient({ url });
+  return createClient({
+    url,
+    socket: {
+      connectTimeout: 5000,
+      reconnectStrategy: (retries) => {
+        if (retries > 10) {
+          return new Error('Redis reconnect attempts exhausted');
+        }
+        return Math.min(retries * 200, 3000);
+      },
+    },
+  });
 }
 
 export type VoxoraRedisClient = ReturnType<typeof instantiateRedisClient>;
