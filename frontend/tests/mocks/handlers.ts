@@ -82,4 +82,19 @@ export const handlers = [
       },
     });
   }),
+
+  http.get(`${API_BASE}/rooms/:roomId/messages`, () => {
+    return HttpResponse.json({
+      success: true,
+      message: 'Messages retrieved successfully',
+      data: {
+        messages: [],
+        pagination: {
+          limit: 30,
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    });
+  }),
 ];

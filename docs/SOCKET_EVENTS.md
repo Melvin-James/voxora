@@ -34,30 +34,42 @@ Every connected socket enforces both **per-user** (shared across all active conn
 - When exceeded, the server emits `system:error` (`{ code: "RATE_LIMIT_EXCEEDED", message, retryAfterSeconds }`) to the socket and rejects event delivery (`next(new Error('RATE_LIMIT_EXCEEDED'))`).
 - In production, if Redis is unreachable, event rate limiting fails closed with `system:error` (`SERVICE_UNAVAILABLE`).
 
-## Implemented System, Room & Voting Events
+## Implemented System, Room, Voting & Chat Events
 
-| Event                    | Direction        | Purpose / Payload & Authorization                                                                                                                                 |
-| ------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `connection` / `connect` | Built-in         | Authenticated socket established (socket automatically joins internal `user:{userId}` control channel for multi-tab eviction)                                     |
-| `disconnect`             | Built-in         | Socket closed cleanly or dropped                                                                                                                                  |
-| `connect_error`          | Client           | Handshake rejection or transport failure                                                                                                                          |
-| `system:error`           | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }`                                                                                                   |
-| `room:join`              | Client -> Server | `{ roomId: string }` with optional ack `{ ok: true, roomId } \| { ok: false, error }`. Joins `room:{roomId}` only after server-side `RoomMembershipReader` check. |
-| `room:leave`             | Client -> Server | `{ roomId: string }` with optional ack. Leaves `room:{roomId}` cleanly.                                                                                           |
-| `room:error`             | Server -> Client | `{ code: string, message: string, roomId?: string }` on invalid payload or unauthorized room subscription                                                         |
-| `poll:results:updated`   | Server -> Client | Authoritative aggregate snapshot `{ pollId, roomId, status, resultVersion, totalVotes, options: [{ optionId, text, votes, percentage }], updatedAt }`             |
+| Event                    | Direction        | Purpose / Payload & Authorization                                                                                                                                          |
+| ------------------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connection` / `connect` | Built-in         | Authenticated socket established (socket automatically joins internal `user:{userId}` control channel for multi-tab eviction)                                              |
+| `disconnect`             | Built-in         | Socket closed cleanly or dropped (`disconnecting` cleans up joined rooms' presence & typing state)                                                                         |
+| `connect_error`          | Client           | Handshake rejection or transport failure                                                                                                                                   |
+| `system:error`           | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }`                                                                                                            |
+| `room:join`              | Client -> Server | `{ roomId: string }` with optional ack `{ ok: true, roomId } \| { ok: false, error }`. Joins `room:{roomId}`, updates multi-tab presence, and sends active presence/typing |
+| `room:leave`             | Client -> Server | `{ roomId: string }` with optional ack. Leaves `room:{roomId}` cleanly and updates room presence/typing                                                                    |
+| `room:error`             | Server -> Client | `{ code: string, message: string, roomId?: string }` on invalid payload, unauthorized room join/typing, or live eviction                                                   |
+| `poll:results:updated`   | Server -> Client | Authoritative aggregate snapshot `{ pollId, roomId, status, resultVersion, totalVotes, options: [{ optionId, text, votes, percentage }], updatedAt }`                      |
+| `chat:message:send`      | Client -> Server | `{ roomId, content, clientMessageId }` with ack `SocketChatAck<ChatMessage>` (`ok: true, data` or `ok: false, error`). Enforces Zod, membership & `rl:chat:send:user`      |
+| `chat:message:new`       | Server -> Client | `{ message: ChatMessage }` broadcast to `room:{roomId}` after MongoDB persistence (suppressed on idempotent retry)                                                         |
+| `chat:message:edit`      | Client -> Server | `{ roomId, messageId, content }` with ack `SocketChatAck<ChatMessage>`. Author-only, rejects deleted messages (`CHAT_MESSAGE_DELETED`)                                     |
+| `chat:message:updated`   | Server -> Client | `{ message: ChatMessage }` broadcast to `room:{roomId}` after successful persistence (triggered by both HTTP & Socket edits)                                               |
+| `chat:message:delete`    | Client -> Server | `{ roomId, messageId }` with ack `SocketChatAck<ChatMessage>`. Author-only soft delete                                                                                     |
+| `chat:message:deleted`   | Server -> Client | `{ roomId, messageId, deletedAt }` broadcast to `room:{roomId}` after soft delete (never contains original content)                                                        |
+| `chat:typing:start`      | Client -> Server | `{ roomId }` — verifies `room:{roomId}` membership; server-throttled (`1500ms`) with `5000ms` TTL                                                                          |
+| `chat:typing:stop`       | Client -> Server | `{ roomId }` — clears sender socket's typing entry and notifies room members if state changed                                                                              |
+| `chat:typing:update`     | Server -> Client | `{ roomId, typingUsers: Array<{ userId, displayName }> }` emitted per socket excluding recipient's own `userId`                                                            |
+| `chat:presence:update`   | Server -> Client | `{ roomId, onlineCount, users: Array<{ userId, displayName }> }` deduplicated by `userId` across multiple browser tabs                                                     |
 
-### Realtime Delivery, Visibility & Reconnect Behavior
+### Realtime Delivery, Visibility, Idempotency & Multi-Tab Lifecycle
 
-- **Visibility Enforcement (`poll:results:updated`):**
+- **Poll Visibility Enforcement (`poll:results:updated`):**
   - On `status === 'closed'`, the server broadcasts to `room:{roomId}` so all connected members see final results.
   - On `status === 'active'`, `createSocketPollRealtimePublisher` resolves room sockets via `io.in(roomChannel).fetchSockets()` and emits **only** to sockets whose authenticated `user.id` is either the room `ownerId` or in the durable MongoDB `votedUserIds` set (`VoteRepository.findVotedUserIdsForPoll`). Unentitled active non-voters never receive live aggregate counts over WebSockets.
-- **Monotonic Ordering & Recovery:** Clients suppress stale updates (`payload.resultVersion <= cachedResultVersion`, except close transitions at matching or higher versions) and trigger an authoritative `GET /api/v1/rooms/:roomId/polls/:pollId/results` refetch after `disconnect` -> `connect` rejoin ack or if a local cache shows `canViewResults: false` on an active event.
-- **Member Eviction:** Leaving a room via HTTP `DELETE /api/v1/rooms/:roomId/membership/me` triggers `RoomService.onMemberLeftRoom` -> `evictUserFromRoomSockets(io, roomId, userId)` to remove all tabs for `user:{userId}` from `room:{roomId}`.
+- **Chat Idempotency & Client Deduplication:** `chat:message:send` shares `ChatService.sendMessage` with HTTP `POST`. Concurrent or retried sends with the same `(roomId, senderId, clientMessageId)` return `{ ok: true, data: originalMessage }` via ack without emitting a second `chat:message:new`. Frontend RTK Query cache updaters deduplicate by both `id` and `clientMessageId`, eliminating duplicate optimistic/ack/broadcast renders.
+- **Typing Indicators & Auto-Expiry:** Redis ZSET + Hash Lua scripts maintain `1500ms` server-side broadcast throttling and `5000ms` TTLs, supplemented by unref'd single-instance server timers (`ChatPresenceTypingService`) so abandoned typing indicators clear cleanly across connected tabs. Client typing excludes self on both server and client.
+- **Presence & Member Eviction:** Redis `voxora:room:{roomId}:presence:sockets` maps individual `socketId`s so closing one browser tab leaves a user online while another tab remains connected. Leaving a room via HTTP `DELETE /api/v1/rooms/:roomId/membership/me` triggers `evictUserFromRoomSockets`, emitting `room:error` (`ROOM_ACCESS_DENIED`), removing all `user:{userId}` tabs from `room:{roomId}`, clearing typing/presence state, and broadcasting updated presence/typing. Note: automatic typing expiry timers assume single-instance backend deployment (`docs/PROJECT_SPECIFICATION.md` Section 14.1).
+- **Reconnect Recovery:** On `disconnect` -> `connect`, clients re-emit `room:join` (re-validating server membership) and invalidate active `Polls` and `ChatMessages` tags to catch missed updates cleanly.
 
 ## Pending Feature Events
 
-Chat and presence event families (`chat:*`, `presence:*`) remain intentionally unexposed pending their respective feature branches.
+Notification preference events (`notifications:*`) remain unexposed pending their feature branch.
 
 ## Related Documentation
 

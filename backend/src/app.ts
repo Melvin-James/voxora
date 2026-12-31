@@ -23,6 +23,7 @@ export interface CreateAppOptions {
   roomsRouter?: Router;
   pollsRouter?: Router;
   votesRouter?: Router;
+  chatRouter?: Router;
   configureExtraRoutes?: (app: Express) => void;
 }
 
@@ -36,6 +37,7 @@ export function createApp(options: CreateAppOptions): Express {
     roomsRouter,
     pollsRouter,
     votesRouter,
+    chatRouter,
     configureExtraRoutes,
   } = options;
   const app = express();
@@ -91,6 +93,10 @@ export function createApp(options: CreateAppOptions): Express {
 
   if (votesRouter) {
     app.use(API_ROUTES.ROOMS_BASE, votesRouter);
+  }
+
+  if (chatRouter) {
+    app.use(API_ROUTES.ROOMS_BASE, chatRouter);
   }
 
   if (configureExtraRoutes) {
