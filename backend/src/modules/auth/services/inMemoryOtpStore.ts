@@ -137,7 +137,7 @@ export class InMemoryOtpStore implements OtpStore {
 
     const existingMeta = this.metas.get(metaKey);
     let previousMeta: OtpResendMetaSnapshot | null = null;
-    let nextResendCount = 1;
+    let nextResendCount = input.initialResendCount ?? 1;
 
     if (
       existingMeta &&

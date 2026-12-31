@@ -41,6 +41,12 @@ const userSchema = new Schema(
       required: true,
       default: 'pending_verification',
     },
+    authVersion: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+    },
   },
   {
     collection: 'users',

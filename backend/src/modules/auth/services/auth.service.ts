@@ -15,30 +15,40 @@ import type { AppLogger } from '../../../infrastructure/logger/logger.js';
 import {
   toUserResponseDto,
   type CsrfTokenResponseDto,
+  type ForgotPasswordResponseDto,
   type LogoutAllResponseDto,
   type LogoutResponseDto,
   type MeResponseDto,
   type RegisterResponseDto,
   type ResendVerificationResponseDto,
+  type ResetPasswordResponseDto,
   type UserResponseDto,
+  type VerifyPasswordResetOtpResponseDto,
 } from '../auth.dtos.js';
 import type {
   AuthRequestMetadata,
   AuthenticatedUser,
   OtpStore,
+  PasswordResetGrantStore,
   RefreshSessionRepository,
   TokenRevocationStore,
   UserEntity,
   UserRepository,
+  VerifyOtpChallengeResult,
 } from '../auth.types.js';
 import type {
+  ForgotPasswordRequestDto,
   LoginRequestDto,
   RegisterRequestDto,
+  ResendPasswordResetOtpRequestDto,
   ResendVerificationRequestDto,
+  ResetPasswordRequestDto,
   VerifyEmailRequestDto,
+  VerifyPasswordResetOtpRequestDto,
 } from '../auth.validators.js';
 import { OtpService } from './otp.service.js';
 import { PasswordService } from './password.service.js';
+import { generatePasswordResetToken, hashPasswordResetToken } from './passwordResetGrantStore.js';
 import { TokenService } from './token.service.js';
 
 export interface AuthSessionResult {
@@ -58,6 +68,7 @@ export interface AuthServiceDependencies {
   logger: AppLogger;
   userRepository: UserRepository;
   otpStore: OtpStore;
+  passwordResetGrantStore: PasswordResetGrantStore;
   refreshSessionRepository: RefreshSessionRepository;
   tokenRevocationStore: TokenRevocationStore;
   passwordService: PasswordService;
@@ -247,36 +258,7 @@ export class AuthService {
       nowMs,
     });
 
-    switch (verification.status) {
-      case 'not_found':
-        throw new BadRequestError(
-          'Invalid or expired verification code',
-          undefined,
-          ERROR_CODES.OTP_INVALID,
-        );
-      case 'expired':
-        throw new BadRequestError(
-          'Verification code has expired. Please request a new one.',
-          undefined,
-          ERROR_CODES.OTP_EXPIRED,
-        );
-      case 'attempts_exceeded':
-        throw new TooManyRequestsError(
-          'Maximum verification attempts exceeded. Please request a new verification code.',
-          this.deps.authConfig.otpResendCooldownSeconds,
-          ERROR_CODES.OTP_ATTEMPTS_EXCEEDED,
-        );
-      case 'invalid': {
-        const { remainingAttempts } = verification;
-        throw new BadRequestError(
-          `Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} remaining.`,
-          { remainingAttempts },
-          ERROR_CODES.OTP_INVALID,
-        );
-      }
-      case 'verified':
-        break;
-    }
+    this.assertOtpVerified(verification);
 
     let verifiedUser: UserEntity | null;
     try {
@@ -382,6 +364,192 @@ export class AuthService {
     return this.deps.userRepository.deletePendingUserById(userId);
   }
 
+  public async requestPasswordReset(
+    dto: ForgotPasswordRequestDto,
+  ): Promise<ForgotPasswordResponseDto> {
+    return this.dispatchPasswordResetOtp(dto.email, { initialResendCount: 0 });
+  }
+
+  public async resendPasswordResetOtp(
+    dto: ResendPasswordResetOtpRequestDto,
+  ): Promise<ForgotPasswordResponseDto> {
+    return this.dispatchPasswordResetOtp(dto.email, { initialResendCount: 1 });
+  }
+
+  public async verifyPasswordResetOtp(
+    dto: VerifyPasswordResetOtpRequestDto,
+  ): Promise<VerifyPasswordResetOtpResponseDto> {
+    const normalizedEmail = normalizeEmail(dto.email);
+    const nowMs = this.nowFn().getTime();
+
+    const user = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
+    if (!user || !user.emailVerified || user.status !== 'active') {
+      throw new BadRequestError(
+        'Invalid or expired verification code',
+        undefined,
+        ERROR_CODES.OTP_INVALID,
+      );
+    }
+
+    const candidateOtpHash = this.deps.otpService.hashOtp(
+      normalizedEmail,
+      'password_reset',
+      dto.otp.trim(),
+    );
+
+    const verification = await this.deps.otpStore.verifyAndConsume({
+      userId: user.id,
+      purpose: 'password_reset',
+      candidateOtpHash,
+      nowMs,
+    });
+
+    this.assertOtpVerified(verification);
+
+    const resetToken = generatePasswordResetToken();
+    const tokenHash = hashPasswordResetToken(resetToken);
+    const ttlSeconds = this.deps.authConfig.passwordResetGrantTtlSeconds;
+
+    try {
+      await this.deps.passwordResetGrantStore.issueGrant({
+        userId: user.id,
+        tokenHash,
+        ttlSeconds,
+        nowMs,
+      });
+    } catch (error) {
+      await this.deps.otpStore.clearResendState(user.id, 'password_reset').catch(() => undefined);
+      this.deps.logger.error(
+        { userId: user.id, err: error, recoveryAction: 'resend_password_reset_otp' },
+        'Failed to issue password-reset grant after OTP verification',
+      );
+      throw new ServiceUnavailableError(
+        'Verification code was accepted, but password reset authorization is temporarily unavailable. Please request a new code and try again.',
+        { recoveryAction: 'resend_password_reset_otp' },
+        ERROR_CODES.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    return {
+      resetToken,
+      expiresInSeconds: ttlSeconds,
+    };
+  }
+
+  public async resetPassword(dto: ResetPasswordRequestDto): Promise<ResetPasswordResponseDto> {
+    const normalizedEmail = normalizeEmail(dto.email);
+    const now = this.nowFn();
+    const nowMs = now.getTime();
+
+    const user = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
+    if (!user || !user.emailVerified || user.status !== 'active') {
+      throw new BadRequestError(
+        'Password reset token is invalid or has expired',
+        undefined,
+        ERROR_CODES.RESET_TOKEN_INVALID,
+      );
+    }
+
+    const candidateTokenHash = hashPasswordResetToken(dto.resetToken.trim());
+
+    const grantResult = await this.deps.passwordResetGrantStore.consumeGrant({
+      userId: user.id,
+      candidateTokenHash,
+      nowMs,
+    });
+
+    switch (grantResult.status) {
+      case 'not_found':
+      case 'invalid':
+        throw new BadRequestError(
+          'Password reset token is invalid or has expired',
+          undefined,
+          ERROR_CODES.RESET_TOKEN_INVALID,
+        );
+      case 'expired':
+        throw new BadRequestError(
+          'Password reset token has expired. Please request a new reset code.',
+          undefined,
+          ERROR_CODES.RESET_TOKEN_EXPIRED,
+        );
+      case 'consumed':
+        break;
+    }
+
+    // Hash password only after verifying active verified account and consuming the single-use grant.
+    const newPasswordHash = await this.deps.passwordService.hashPassword(dto.password);
+
+    let updatedUser: UserEntity | null;
+    try {
+      updatedUser = await this.deps.userRepository.updatePasswordHash(user.id, newPasswordHash);
+    } catch (error) {
+      await this.deps.otpStore.clearResendState(user.id, 'password_reset').catch(() => undefined);
+      this.deps.logger.error(
+        { userId: user.id, err: error, recoveryAction: 'restart_password_reset' },
+        'MongoDB password update failed after reset grant consumption',
+      );
+      throw new ServiceUnavailableError(
+        'Password reset authorization was accepted, but we could not update your password right now. Please request a new reset code and try again.',
+        { recoveryAction: 'restart_password_reset' },
+        ERROR_CODES.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    if (!updatedUser) {
+      await this.deps.otpStore.invalidateForUser(user.id, 'password_reset').catch(() => undefined);
+      await this.deps.passwordResetGrantStore.invalidateGrant(user.id).catch(() => undefined);
+      throw new BadRequestError(
+        'Password reset token is invalid or has expired',
+        undefined,
+        ERROR_CODES.RESET_TOKEN_INVALID,
+      );
+    }
+
+    // Best-effort cleanup of remaining password-reset state and prior session artifacts.
+    // Incrementing authVersion above has already invalidated all prior access tokens and refresh sessions.
+    try {
+      await this.deps.otpStore.invalidateForUser(user.id, 'password_reset');
+    } catch (error) {
+      this.deps.logger.error(
+        { userId: user.id, err: error },
+        'Failed to clear remaining password-reset OTP state after authVersion increment',
+      );
+    }
+
+    try {
+      await this.deps.passwordResetGrantStore.invalidateGrant(user.id);
+    } catch (error) {
+      this.deps.logger.error(
+        { userId: user.id, err: error },
+        'Failed to clear remaining password-reset grant state after authVersion increment',
+      );
+    }
+
+    try {
+      await this.deps.refreshSessionRepository.revokeAllForUser(user.id, 'password_reset', now);
+    } catch (error) {
+      this.deps.logger.error(
+        { userId: user.id, err: error },
+        'Defense-in-depth refresh session cleanup failed after authVersion increment',
+      );
+    }
+
+    try {
+      await this.deps.tokenRevocationStore.revokeUserTokensBefore(
+        user.id,
+        nowMs,
+        this.deps.authConfig.jwtAccessTtlSeconds,
+      );
+    } catch (error) {
+      this.deps.logger.error(
+        { userId: user.id, err: error },
+        'Defense-in-depth Redis token revocation cleanup failed after authVersion increment',
+      );
+    }
+
+    return { reset: true };
+  }
+
   public async login(dto: LoginRequestDto, meta: AuthRequestMetadata): Promise<AuthSessionResult> {
     const normalizedEmail = normalizeEmail(dto.email);
     const user = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
@@ -460,6 +628,37 @@ export class AuthService {
       );
     }
 
+    const user = await this.deps.userRepository.findById(existingSession.userId);
+    if (!user || !user.emailVerified || user.status !== 'active') {
+      await this.deps.refreshSessionRepository.revokeFamily(
+        existingSession.familyId,
+        'account_inactive',
+        now,
+      );
+      throw new UnauthorizedError('User account is not active', ERROR_CODES.UNAUTHORIZED);
+    }
+
+    if (existingSession.authVersion !== user.authVersion) {
+      await this.deps.refreshSessionRepository.revokeFamily(
+        existingSession.familyId,
+        'auth_version_mismatch',
+        now,
+      );
+      this.deps.logger.warn(
+        {
+          userId: existingSession.userId,
+          familyId: existingSession.familyId,
+          sessionAuthVersion: existingSession.authVersion,
+          userAuthVersion: user.authVersion,
+        },
+        'Refresh session authVersion is outdated; revoked session family',
+      );
+      throw new UnauthorizedError(
+        'Session has been invalidated. Please sign in again.',
+        ERROR_CODES.TOKEN_REVOKED,
+      );
+    }
+
     const nextSessionId = this.deps.refreshSessionRepository.allocateSessionId();
     const rotated = await this.deps.refreshSessionRepository.rotateSessionAtomically({
       sessionId: existingSession.id,
@@ -479,25 +678,37 @@ export class AuthService {
       );
     }
 
-    const user = await this.deps.userRepository.findById(existingSession.userId);
-    if (!user || !user.emailVerified || user.status !== 'active') {
+    // Re-check authoritative authVersion after rotation in case password reset committed mid-flight.
+    const authoritativeAuthVersion = await this.deps.userRepository.getAuthoritativeAuthVersion(
+      user.id,
+    );
+    if (
+      authoritativeAuthVersion === null ||
+      existingSession.authVersion !== authoritativeAuthVersion
+    ) {
       await this.deps.refreshSessionRepository.revokeFamily(
         existingSession.familyId,
-        'account_inactive',
+        authoritativeAuthVersion === null ? 'account_inactive' : 'auth_version_mismatch',
         now,
       );
-      throw new UnauthorizedError('User account is not active', ERROR_CODES.UNAUTHORIZED);
+      throw new UnauthorizedError(
+        'Session has been invalidated. Please sign in again.',
+        authoritativeAuthVersion === null ? ERROR_CODES.UNAUTHORIZED : ERROR_CODES.TOKEN_REVOKED,
+      );
     }
 
     const nextRefreshToken = this.deps.tokenService.generateRefreshToken();
     const nextTokenHash = this.deps.tokenService.hashRefreshToken(nextRefreshToken);
     const expiresAt = new Date(now.getTime() + this.deps.authConfig.refreshTokenTtlSeconds * 1000);
+    // Preserve the original session authVersion across rotation; never silently upgrade.
+    const sessionAuthVersion = existingSession.authVersion;
 
     await this.deps.refreshSessionRepository.create({
       id: nextSessionId,
       userId: user.id,
       familyId: existingSession.familyId,
       tokenHash: nextTokenHash,
+      authVersion: sessionAuthVersion,
       expiresAt,
       userAgent: meta.userAgent,
       ipAddress: meta.ipAddress,
@@ -507,6 +718,7 @@ export class AuthService {
       userId: user.id,
       email: user.normalizedEmail,
       displayName: user.displayName,
+      authVersion: sessionAuthVersion,
     });
     const csrfPair = this.deps.tokenService.generateCsrfPair();
 
@@ -572,6 +784,103 @@ export class AuthService {
     };
   }
 
+  private assertOtpVerified(verification: VerifyOtpChallengeResult): void {
+    switch (verification.status) {
+      case 'not_found':
+        throw new BadRequestError(
+          'Invalid or expired verification code',
+          undefined,
+          ERROR_CODES.OTP_INVALID,
+        );
+      case 'expired':
+        throw new BadRequestError(
+          'Verification code has expired. Please request a new one.',
+          undefined,
+          ERROR_CODES.OTP_EXPIRED,
+        );
+      case 'attempts_exceeded':
+        throw new TooManyRequestsError(
+          'Maximum verification attempts exceeded. Please request a new verification code.',
+          this.deps.authConfig.otpResendCooldownSeconds,
+          ERROR_CODES.OTP_ATTEMPTS_EXCEEDED,
+        );
+      case 'invalid': {
+        const { remainingAttempts } = verification;
+        throw new BadRequestError(
+          `Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} remaining.`,
+          { remainingAttempts },
+          ERROR_CODES.OTP_INVALID,
+        );
+      }
+      case 'verified':
+        return;
+    }
+  }
+
+  private async dispatchPasswordResetOtp(
+    email: string,
+    options: { initialResendCount: number },
+  ): Promise<ForgotPasswordResponseDto> {
+    const normalizedEmail = normalizeEmail(email);
+    const nowMs = this.nowFn().getTime();
+    const genericResponse: ForgotPasswordResponseDto = {
+      expiresInSeconds: this.deps.authConfig.otpTtlSeconds,
+      resendCooldownSeconds: this.deps.authConfig.otpResendCooldownSeconds,
+    };
+
+    const user = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
+    if (!user || !user.emailVerified || user.status !== 'active') {
+      return genericResponse;
+    }
+
+    const otp = this.deps.otpService.generateNumericOtp();
+    const otpHash = this.deps.otpService.hashOtp(normalizedEmail, 'password_reset', otp);
+
+    const replaced = await this.deps.otpStore.replaceChallengeForResend({
+      userId: user.id,
+      purpose: 'password_reset',
+      otpHash,
+      ttlSeconds: this.deps.authConfig.otpTtlSeconds,
+      maxAttempts: this.deps.authConfig.otpMaxAttempts,
+      cooldownSeconds: this.deps.authConfig.otpResendCooldownSeconds,
+      maxResends: this.deps.authConfig.otpMaxResends,
+      initialResendCount: options.initialResendCount,
+      nowMs,
+    });
+
+    try {
+      await this.deps.emailProvider.sendPasswordResetOtpEmail({
+        to: normalizedEmail,
+        displayName: user.displayName,
+        otp,
+        expiresInMinutes: Math.max(1, Math.ceil(this.deps.authConfig.otpTtlSeconds / 60)),
+      });
+    } catch (error) {
+      await this.deps.otpStore
+        .restoreReplacedChallenge({
+          userId: user.id,
+          purpose: 'password_reset',
+          expectedChallengeId: replaced.challengeId,
+          expectedMetaNonce: replaced.metaNonce,
+          previousChallenge: replaced.previousChallenge,
+          previousMeta: replaced.previousMeta,
+          nowMs,
+        })
+        .catch(() => undefined);
+
+      this.deps.logger.error(
+        {
+          purpose: 'password_reset',
+          errName: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'Password reset OTP email delivery failed',
+      );
+      throw error;
+    }
+
+    return genericResponse;
+  }
+
   private async issueSessionForUser(
     user: UserEntity,
     meta: AuthRequestMetadata,
@@ -586,6 +895,7 @@ export class AuthService {
       userId: user.id,
       familyId,
       tokenHash,
+      authVersion: user.authVersion,
       expiresAt,
       userAgent: meta.userAgent,
       ipAddress: meta.ipAddress,
@@ -595,6 +905,7 @@ export class AuthService {
       userId: user.id,
       email: user.normalizedEmail,
       displayName: user.displayName,
+      authVersion: user.authVersion,
     });
     const csrfPair = this.deps.tokenService.generateCsrfPair();
 

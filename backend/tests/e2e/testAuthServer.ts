@@ -11,6 +11,7 @@ import {
   InMemoryUserRepository,
 } from '../../src/modules/auth/repositories/inMemoryAuth.repositories.js';
 import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
+import { InMemoryPasswordResetGrantStore } from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
 
 /**
@@ -26,7 +27,7 @@ async function main() {
     NODE_ENV: 'test',
     APP_NAME: 'voxora-e2e-backend',
     HOST: '127.0.0.1',
-    PORT: '4000',
+    PORT: process.env.E2E_BACKEND_PORT || '4000',
     LOG_LEVEL: 'silent',
     CORS_ORIGIN: 'http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173',
   });
@@ -34,6 +35,9 @@ async function main() {
   const logger = createLogger({ appName: env.appName, level: env.logLevel });
   const userRepository = new InMemoryUserRepository();
   const otpStore = new InMemoryOtpStore({ nowFn: () => Date.now() + timeOffsetMs });
+  const passwordResetGrantStore = new InMemoryPasswordResetGrantStore({
+    nowFn: () => Date.now() + timeOffsetMs,
+  });
   const refreshSessionRepository = new InMemoryRefreshSessionRepository();
   const tokenRevocationStore = new InMemoryTokenRevocationStore();
   const emailProvider = new MockEmailProvider();
@@ -45,6 +49,7 @@ async function main() {
     redisClient: null,
     userRepository,
     otpStore,
+    passwordResetGrantStore,
     refreshSessionRepository,
     tokenRevocationStore,
     rateLimiter,
@@ -66,6 +71,7 @@ async function main() {
       expressApp.post('/__test/reset', (_req, res) => {
         userRepository.clear();
         otpStore.clear();
+        passwordResetGrantStore.clear();
         refreshSessionRepository.clear();
         tokenRevocationStore.clear();
         emailProvider.clear();

@@ -47,7 +47,13 @@ Error response shape:
   "message": "Request validation failed",
   "error": {
     "code": "VALIDATION_ERROR",
-    "details": [{ "location": "body", "path": "email", "message": "Enter a valid email address" }]
+    "details": [
+      {
+        "location": "body",
+        "path": "email",
+        "message": "Enter a valid email address"
+      }
+    ]
   }
 }
 ```
@@ -95,6 +101,40 @@ Error response shape:
 - **Response (`200 OK`, `ResendVerificationResponseDto`):** `{ sent: true, resendCooldownSeconds }`
 - **Error Statuses:** `400 VALIDATION_ERROR`, `429 OTP_RESEND_COOLDOWN` / `OTP_RESEND_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 EMAIL_DELIVERY_FAILED` / `SERVICE_UNAVAILABLE`.
 
+### `POST /api/v1/auth/reset-password` and Password Recovery Endpoints
+
+#### `POST /api/v1/auth/forgot-password`
+
+- **Purpose:** Initiates password recovery by normalizing email, resolving a verified active account server-side, generating a 6-digit CSPRNG OTP (`purpose: 'password_reset'`, `600s` TTL), storing its HMAC-SHA256 hash in Redis (`voxora:auth:otp:password_reset:{userId}`), and emailing the code via Brevo SMTP (`Password reset for Voxora`). Returns the identical `202 Accepted` envelope for existing, nonexistent, unverified, and suspended emails without leaking `sent`, `maskedEmail`, user ID, or account status (anti-enumeration). Cleans up newly issued challenges if email delivery fails (`503`).
+- **Auth / Rate Limit:** Public (no CSRF/session required); distinct Redis scopes `rl:auth:forgot-password:ip:*` (`5 / 15m` default) and `rl:auth:forgot-password:email:*` (`3 / 15m` default).
+- **Request Body (`ForgotPasswordRequestDto`):** `{ email }`
+- **Response (`202 Accepted`, `ForgotPasswordResponseDto`):** `{ expiresInSeconds, resendCooldownSeconds }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `429 OTP_RESEND_COOLDOWN` / `OTP_RESEND_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 EMAIL_DELIVERY_FAILED` / `SERVICE_UNAVAILABLE`.
+
+#### `POST /api/v1/auth/verify-password-reset-otp`
+
+- **Purpose:** Atomically verifies and consumes the `password_reset` OTP for a verified active user via `OtpStore.verifyAndConsume`, then issues a single-use `256`-bit opaque `resetToken` (`300s` TTL, stored as SHA-256 hash in Redis at `voxora:auth:password-reset:grant:{userId}`). Returns `400 OTP_INVALID` for nonexistent, unverified, or suspended accounts to prevent enumeration. Never establishes an authenticated session or returns access/refresh tokens.
+- **Auth / Rate Limit:** Public; distinct Redis scopes `rl:auth:verify-password-reset-otp:ip:*` (`20 / 15m` default) and `rl:auth:verify-password-reset-otp:email:*` (`10 / 15m` default).
+- **Request Body (`VerifyPasswordResetOtpRequestDto`):** `{ email, otp }`
+- **Response (`200 OK`, `VerifyPasswordResetOtpResponseDto`):** `{ resetToken, expiresInSeconds }`
+- **Error Statuses:** `400 VALIDATION_ERROR` / `OTP_INVALID` / `OTP_EXPIRED`, `429 OTP_ATTEMPTS_EXCEEDED` / `RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+#### `POST /api/v1/auth/resend-password-reset-otp`
+
+- **Purpose:** Replaces the active `password_reset` OTP challenge (`attempts = 0`, `600s` TTL) subject to independent `60s` cooldown and `5` max resends, sending a new OTP via Brevo SMTP and restoring prior valid state on email delivery failure. Returns identical `202 Accepted` body for nonexistent, unverified, or suspended emails.
+- **Auth / Rate Limit:** Public; distinct Redis scopes `rl:auth:resend-password-reset-otp:ip:*` (`5 / 15m` default) and `rl:auth:resend-password-reset-otp:email:*` (`3 / 15m` default).
+- **Request Body (`ResendPasswordResetOtpRequestDto`):** `{ email }`
+- **Response (`202 Accepted`, `ForgotPasswordResponseDto`):** `{ expiresInSeconds, resendCooldownSeconds }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `429 OTP_RESEND_COOLDOWN` / `OTP_RESEND_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED`, `503 EMAIL_DELIVERY_FAILED` / `SERVICE_UNAVAILABLE`.
+
+#### `POST /api/v1/auth/reset-password`
+
+- **Purpose:** Validates email, password policy (`8–128` chars, upper/lower/digit/special), and matching `confirmPassword`; resolves the active verified user; atomically consumes and deletes the single-use Redis `resetToken` grant before performing Argon2id hashing; atomically updates `passwordHash` and increments `authVersion` in a single guarded MongoDB write (`{ _id, emailVerified: true, status: 'active' }`); clears remaining `password_reset` OTP/grant state; and performs defense-in-depth revocation of existing MongoDB `refresh_sessions` and Redis access tokens (`auth:revoked:user:{userId}`). Incremented `authVersion` immediately renders all prior access tokens and refresh sessions unusable even if defense-in-depth cleanup encounters a transient store error. Does not issue a new session (user must sign in fresh).
+- **Auth / Rate Limit:** Public (authorized by single-use `resetToken`); distinct Redis scopes `rl:auth:reset-password:ip:*` (`10 / 15m` default) and `rl:auth:reset-password:email:*` (`5 / 15m` default).
+- **Request Body (`ResetPasswordRequestDto`):** `{ email, resetToken, password, confirmPassword }`
+- **Response (`200 OK`, `ResetPasswordResponseDto`):** `{ reset: true }`
+- **Error Statuses:** `400 VALIDATION_ERROR` / `RESET_TOKEN_INVALID` / `RESET_TOKEN_EXPIRED`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE` (Redis unavailable during grant consumption or MongoDB unavailable during password update before `authVersion` increment).
+
 ### `POST /api/v1/auth/login`
 
 - **Purpose:** Verifies credentials for a verified account (using Argon2id + dummy timing equalization) and issues a fresh session.
@@ -104,10 +144,10 @@ Error response shape:
 
 ### `POST /api/v1/auth/refresh`
 
-- **Purpose:** Validates CSRF + `Origin` + `voxora_refresh` cookie, atomically rotates the refresh token within its `familyId`, detects reuse of already-rotated tokens (revoking the entire family), and returns a fresh access token, CSRF token, and rotated cookies. Clears cookies on failure.
+- **Purpose:** Validates CSRF + `Origin` + `voxora_refresh` cookie, verifies the stored session's `authVersion` against the user's authoritative `authVersion` both before and after atomic rotation (preserving the original `authVersion` on the replacement session without upgrading it), detects reuse of already-rotated tokens (revoking the entire family), and returns a fresh access token, CSRF token, and rotated cookies. Clears cookies on failure.
 - **Headers / Cookies Required:** `Origin` (production), `X-CSRF-Token`, `Cookie: voxora_refresh=...; voxora_csrf=...`
 - **Response (`200 OK`, `AuthSessionResponseDto`):** `{ user, accessToken, csrfToken }` + rotated cookies.
-- **Error Statuses:** `401 TOKEN_INVALID` / `TOKEN_EXPIRED` / `REFRESH_TOKEN_REUSED`, `403 CSRF_FORBIDDEN`, `429 RATE_LIMIT_EXCEEDED`.
+- **Error Statuses:** `401 TOKEN_INVALID` / `TOKEN_EXPIRED` / `TOKEN_REVOKED` / `REFRESH_TOKEN_REUSED`, `403 CSRF_FORBIDDEN`, `429 RATE_LIMIT_EXCEEDED`.
 
 ### `POST /api/v1/auth/logout`
 
@@ -141,3 +181,4 @@ Endpoints for user profile updates, rooms, polls, voting, and chat history remai
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
+- [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)

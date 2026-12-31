@@ -3,11 +3,18 @@ import {
   EmailProviderError,
   type EmailDeliveryResult,
   type EmailProvider,
+  type SendOtpEmailInput,
+  type SendPasswordResetOtpEmailInput,
   type SendRegistrationOtpEmailInput,
 } from './email.types.js';
-import { renderRegistrationOtpEmailTemplate } from './otpEmailTemplate.js';
+import {
+  renderPasswordResetOtpEmailTemplate,
+  renderRegistrationOtpEmailTemplate,
+  type RenderedOtpEmail,
+} from './otpEmailTemplate.js';
 
 export interface CapturedEmailMessage {
+  purpose: 'registration' | 'password_reset';
   to: string;
   displayName: string;
   otp: string;
@@ -36,11 +43,18 @@ export class MockEmailProvider implements EmailProvider {
     this.failureMessage = null;
   }
 
-  public getLatestForEmail(email: string): CapturedEmailMessage | undefined {
+  public getLatestForEmail(
+    email: string,
+    purpose?: 'registration' | 'password_reset',
+  ): CapturedEmailMessage | undefined {
     const normalized = email.trim().toLowerCase();
     for (let i = this.sentEmails.length - 1; i >= 0; i -= 1) {
       const entry = this.sentEmails[i];
-      if (entry && entry.to.trim().toLowerCase() === normalized) {
+      if (
+        entry &&
+        entry.to.trim().toLowerCase() === normalized &&
+        (purpose === undefined || entry.purpose === purpose)
+      ) {
         return entry;
       }
     }
@@ -50,13 +64,31 @@ export class MockEmailProvider implements EmailProvider {
   public async sendRegistrationOtpEmail(
     input: SendRegistrationOtpEmailInput,
   ): Promise<EmailDeliveryResult> {
+    return this.captureOtpEmail('registration', input, renderRegistrationOtpEmailTemplate);
+  }
+
+  public async sendPasswordResetOtpEmail(
+    input: SendPasswordResetOtpEmailInput,
+  ): Promise<EmailDeliveryResult> {
+    return this.captureOtpEmail('password_reset', input, renderPasswordResetOtpEmailTemplate);
+  }
+
+  private captureOtpEmail(
+    purpose: 'registration' | 'password_reset',
+    input: SendOtpEmailInput,
+    renderFn: (params: {
+      displayName: string;
+      otp: string;
+      expiresInMinutes: number;
+    }) => RenderedOtpEmail,
+  ): EmailDeliveryResult {
     if (this.failureMessage) {
       const message = this.failureMessage;
       this.failureMessage = null;
       throw new EmailProviderError(message);
     }
 
-    const rendered = renderRegistrationOtpEmailTemplate({
+    const rendered = renderFn({
       displayName: input.displayName,
       otp: input.otp,
       expiresInMinutes: input.expiresInMinutes,
@@ -64,6 +96,7 @@ export class MockEmailProvider implements EmailProvider {
 
     const messageId = `mock-${randomUUID()}`;
     this.sentEmails.push({
+      purpose,
       to: input.to,
       displayName: input.displayName,
       otp: input.otp,

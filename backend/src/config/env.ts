@@ -491,6 +491,7 @@ export interface AuthEnvConfig {
   otpMaxAttempts: number;
   otpResendCooldownSeconds: number;
   otpMaxResends: number;
+  passwordResetGrantTtlSeconds: number;
   csrfHmacSecret: string;
   cookieSameSite: 'lax' | 'none' | 'strict';
   cookieSecure: boolean;
@@ -562,6 +563,7 @@ export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv 
       otpMaxAttempts: parsed.OTP_MAX_ATTEMPTS,
       otpResendCooldownSeconds: parsed.OTP_RESEND_COOLDOWN_SECONDS,
       otpMaxResends: parsed.OTP_MAX_RESENDS,
+      passwordResetGrantTtlSeconds: 300,
       csrfHmacSecret: parsed.CSRF_HMAC_SECRET ?? TEST_ONLY_CSRF_SECRET,
       cookieSameSite: parsed.COOKIE_SAME_SITE ?? (isProd ? 'none' : 'lax'),
       cookieSecure: isProd,

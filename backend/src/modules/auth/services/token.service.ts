@@ -1,32 +1,42 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SignJWT, errors as joseErrors, jwtVerify } from 'jose';
 import { ERROR_CODES } from '../../../common/constants/errorCodes.js';
-import { UnauthorizedError } from '../../../common/errors/AppError.js';
+import { ServiceUnavailableError, UnauthorizedError } from '../../../common/errors/AppError.js';
 import type { AuthEnvConfig } from '../../../config/env.js';
-import type { AuthenticatedUser, TokenRevocationStore } from '../auth.types.js';
+import type { AuthenticatedUser, AuthVersionReader, TokenRevocationStore } from '../auth.types.js';
 
 export interface AccessTokenSignInput {
   userId: string;
   email: string;
   displayName: string;
+  authVersion: number;
 }
 
 export class TokenService {
   private readonly jwtKey: Uint8Array;
+  private readonly nowFn: () => number;
 
   constructor(
     private readonly authConfig: AuthEnvConfig,
     private readonly revocationStore: TokenRevocationStore,
+    private readonly authVersionReader: AuthVersionReader,
+    nowFn?: () => number,
   ) {
     this.jwtKey = new TextEncoder().encode(authConfig.jwtAccessSecret);
+    this.nowFn = nowFn ?? (() => Date.now());
   }
 
   public async signAccessToken(input: AccessTokenSignInput): Promise<string> {
+    if (!Number.isInteger(input.authVersion) || input.authVersion < 0) {
+      throw new UnauthorizedError('Invalid authentication version', ERROR_CODES.TOKEN_INVALID);
+    }
+
     const jti = randomUUID();
-    const iatMs = Date.now();
+    const iatMs = this.nowFn();
     return new SignJWT({
       email: input.email,
       displayName: input.displayName,
+      authVersion: input.authVersion,
       iatMs,
     })
       .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
@@ -62,6 +72,7 @@ export class TokenService {
     const exp = payload.exp;
     const email = payload.email;
     const displayName = payload.displayName;
+    const authVersion = payload.authVersion;
     const iatMs = typeof payload.iatMs === 'number' ? payload.iatMs : (iat ?? 0) * 1000;
 
     if (
@@ -72,7 +83,10 @@ export class TokenService {
       typeof iat !== 'number' ||
       typeof exp !== 'number' ||
       typeof email !== 'string' ||
-      typeof displayName !== 'string'
+      typeof displayName !== 'string' ||
+      typeof authVersion !== 'number' ||
+      !Number.isInteger(authVersion) ||
+      authVersion < 0
     ) {
       throw new UnauthorizedError('Malformed access token claims', ERROR_CODES.TOKEN_INVALID);
     }
@@ -82,10 +96,26 @@ export class TokenService {
       throw new UnauthorizedError('Access token has been revoked', ERROR_CODES.TOKEN_REVOKED);
     }
 
+    let authoritativeAuthVersion: number | null;
+    try {
+      authoritativeAuthVersion = await this.authVersionReader.getAuthoritativeAuthVersion(userId);
+    } catch {
+      throw new ServiceUnavailableError(
+        'Unable to verify authentication state right now',
+        undefined,
+        ERROR_CODES.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    if (authoritativeAuthVersion === null || authVersion !== authoritativeAuthVersion) {
+      throw new UnauthorizedError('Access token has been revoked', ERROR_CODES.TOKEN_REVOKED);
+    }
+
     return {
       userId,
       email,
       displayName,
+      authVersion,
       jti,
       iat,
       exp,

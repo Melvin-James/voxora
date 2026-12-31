@@ -6,6 +6,7 @@ import { useAppDispatch, useAppSelector } from '@/app/store/hooks';
 import { Badge } from '@/components/atoms/Badge';
 import { Button } from '@/components/atoms/Button';
 import { Input } from '@/components/atoms/Input';
+import { OtpCodeInput } from '@/components/atoms/OtpCodeInput';
 import { FormField } from '@/components/molecules/FormField';
 import { useResendVerificationMutation, useVerifyEmailMutation } from '@/features/auth/authApi';
 import { updatePendingResendWindow } from '@/features/auth/authSlice';
@@ -15,6 +16,7 @@ import {
   maskEmailAddress,
   parseApiError,
 } from '@/features/auth/utils/apiError';
+import { formatCountdown } from '@/features/auth/utils/countdown';
 import {
   emailSchema,
   verifyEmailFormSchema,
@@ -25,17 +27,6 @@ import { notifyError, notifySuccess, TOAST_IDS } from '@/lib/toast';
 interface VerifyLocationState {
   email?: string;
   maskedEmail?: string;
-}
-
-function formatCountdown(totalSeconds: number): string {
-  const safe = Math.max(0, totalSeconds);
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
-}
-
-function sanitizeOtpInput(raw: string): string {
-  return raw.replace(/\D/g, '').slice(0, 6);
 }
 
 export function VerifyEmailPage() {
@@ -244,24 +235,13 @@ export function VerifyEmailPage() {
             name="otp"
             control={control}
             render={({ field }) => (
-              <Input
+              <OtpCodeInput
                 id="verify-otp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                placeholder="000000"
                 hasError={Boolean(errors.otp)}
                 aria-describedby={errors.otp ? 'verify-otp-error' : 'verify-otp-hint'}
-                className="text-center font-mono text-xl tracking-[0.4em]"
                 value={field.value}
                 onBlur={field.onBlur}
-                onChange={(event) => field.onChange(sanitizeOtpInput(event.target.value))}
-                onPaste={(event) => {
-                  event.preventDefault();
-                  const pasted = event.clipboardData.getData('text');
-                  field.onChange(sanitizeOtpInput(pasted));
-                }}
+                onValueChange={field.onChange}
               />
             )}
           />

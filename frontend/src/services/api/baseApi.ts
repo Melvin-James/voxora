@@ -33,6 +33,10 @@ const NON_REFRESHABLE_PATHS = new Set([
   '/auth/login',
   '/auth/refresh',
   '/auth/logout',
+  '/auth/forgot-password',
+  '/auth/verify-password-reset-otp',
+  '/auth/resend-password-reset-otp',
+  '/auth/reset-password',
 ]);
 
 function extractRequestUrl(args: string | FetchArgs): string {

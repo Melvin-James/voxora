@@ -4,7 +4,10 @@ import { ERROR_CODES } from '../../src/common/constants/errorCodes.js';
 import { BrevoSmtpEmailProvider } from '../../src/infrastructure/email/brevoSmtpEmailProvider.js';
 import { EmailProviderError } from '../../src/infrastructure/email/email.types.js';
 import { MockEmailProvider } from '../../src/infrastructure/email/mockEmailProvider.js';
-import { renderRegistrationOtpEmailTemplate } from '../../src/infrastructure/email/otpEmailTemplate.js';
+import {
+  renderPasswordResetOtpEmailTemplate,
+  renderRegistrationOtpEmailTemplate,
+} from '../../src/infrastructure/email/otpEmailTemplate.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
 
 const testEmailConfig = {
@@ -32,6 +35,17 @@ describe('Email Template, BrevoSmtpEmailProvider, and MockEmailProvider', () => 
     expect(rendered.html).toContain('482910');
     expect(rendered.html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; Alex');
     expect(rendered.html).not.toContain('<script>');
+
+    const resetRendered = renderPasswordResetOtpEmailTemplate({
+      displayName: 'Alex',
+      otp: '918273',
+      expiresInMinutes: 10,
+    });
+    expect(resetRendered.subject).toBe('Password reset for Voxora');
+    expect(resetRendered.text).toContain('918273');
+    expect(resetRendered.text).toContain('10 minutes');
+    expect(resetRendered.text).toMatch(/ignore this email/i);
+    expect(resetRendered.html).toContain('918273');
   });
 
   it('dispatches verification emails through Brevo SMTP transporter with Voxora sender and suppresses OTP/pass from logs', async () => {
@@ -63,18 +77,31 @@ describe('Email Template, BrevoSmtpEmailProvider, and MockEmailProvider', () => 
       provider: 'brevo-smtp',
     });
 
+    const resetResult = await provider.sendPasswordResetOtpEmail({
+      to: 'user@example.com',
+      displayName: 'Alex Rivera',
+      otp: '551199',
+      expiresInMinutes: 10,
+    });
+
+    expect(resetResult).toEqual({
+      messageId: 'brevo-msg-123',
+      provider: 'brevo-smtp',
+    });
+
     expect(sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
         from: { name: 'Voxora', address: 'anti26886@gmail.com' },
         to: 'user@example.com',
-        subject: 'Verify your Voxora email address',
-        text: expect.stringContaining('739201'),
-        html: expect.stringContaining('739201'),
+        subject: 'Password reset for Voxora',
+        text: expect.stringContaining('551199'),
+        html: expect.stringContaining('551199'),
       }),
     );
 
     const serializedLogs = JSON.stringify(infoSpy.mock.calls);
     expect(serializedLogs).not.toContain('739201');
+    expect(serializedLogs).not.toContain('551199');
     expect(serializedLogs).not.toContain(testEmailConfig.smtpPass);
   });
 
@@ -123,9 +150,17 @@ describe('Email Template, BrevoSmtpEmailProvider, and MockEmailProvider', () => 
       otp: '112233',
       expiresInMinutes: 10,
     });
+    await mockProvider.sendPasswordResetOtpEmail({
+      to: 'Alice@Example.com',
+      displayName: 'Alice',
+      otp: '778899',
+      expiresInMinutes: 10,
+    });
 
-    const captured = mockProvider.getLatestForEmail('alice@example.com');
-    expect(captured?.otp).toBe('112233');
+    const capturedReg = mockProvider.getLatestForEmail('alice@example.com', 'registration');
+    expect(capturedReg?.otp).toBe('112233');
+    const capturedReset = mockProvider.getLatestForEmail('alice@example.com', 'password_reset');
+    expect(capturedReset?.otp).toBe('778899');
 
     mockProvider.failNextWith('Simulated Brevo outage');
     await expect(

@@ -1,5 +1,6 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { SignJWT } from 'jose';
 import { io as createIoClient, type Socket as ClientSocket } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_CODES } from '../../src/common/constants/errorCodes.js';
@@ -10,6 +11,7 @@ import {
   createSocketServer,
   type VoxoraSocketServer,
 } from '../../src/infrastructure/socket/socketServer.js';
+import type { AuthVersionReader } from '../../src/modules/auth/auth.types.js';
 import { TokenService } from '../../src/modules/auth/services/token.service.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
 import { createTestEnv } from '../helpers/testEnv.js';
@@ -65,7 +67,11 @@ describe('Socket.IO Authentication, Origin & Rate-Limiting Integration', () => {
     const env = createTestEnv({ corsOrigins: ['https://app.voxora.test'] });
     const logger = createLogger({ appName: 'voxora-socket-test', level: 'silent' });
     const revocationStore = new InMemoryTokenRevocationStore();
-    const tokenService = new TokenService(env.auth, revocationStore);
+    const authVersions = new Map<string, number>();
+    const authVersionReader: AuthVersionReader = {
+      getAuthoritativeAuthVersion: async (userId: string) => authVersions.get(userId) ?? 0,
+    };
+    const tokenService = new TokenService(env.auth, revocationStore, authVersionReader);
     const rateLimiter = new InMemoryRateLimiter();
     const socketRateLimiter = new SocketRateLimiter(rateLimiter, {
       handshakeIp: { max: options?.handshakeMax ?? 20, windowSeconds: 60 },
@@ -85,15 +91,18 @@ describe('Socket.IO Authentication, Origin & Rate-Limiting Integration', () => {
     const address = httpServer.address() as AddressInfo;
 
     return {
+      env,
       baseUrl: `http://127.0.0.1:${address.port}`,
       tokenService,
       revocationStore,
+      authVersions,
       logger,
     };
   }
 
-  it('authenticates handshake via Bearer JWT, populates socket.data.user, and rejects missing/invalid/revoked/untrusted clients', async () => {
-    const { baseUrl, tokenService, revocationStore, logger } = await setupSocketHarness();
+  it('authenticates handshake via Bearer JWT, populates socket.data.user, and rejects missing/invalid/stale/revoked/untrusted clients', async () => {
+    const { env, baseUrl, tokenService, revocationStore, authVersions, logger } =
+      await setupSocketHarness();
     const infoSpy = vi.spyOn(logger, 'info');
 
     let serverUserId: string | undefined;
@@ -113,11 +122,36 @@ describe('Socket.IO Authentication, Origin & Rate-Limiting Integration', () => {
       connectClient(baseUrl, { token: 'invalid.jwt.token', origin: 'https://app.voxora.test' }),
     ).rejects.toThrow(ERROR_CODES.TOKEN_INVALID);
 
+    // Missing authVersion claim rejected on Socket.IO handshake too
+    const malformedToken = await new SignJWT({
+      email: 'socket@example.com',
+      displayName: 'Socket User',
+      iatMs: Date.now(),
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject('user-socket-1')
+      .setJti('missing-version-jti')
+      .setIssuer(env.auth.jwtIssuer)
+      .setAudience(env.auth.jwtAudience)
+      .setIssuedAt()
+      .setExpirationTime('10m')
+      .sign(new TextEncoder().encode(env.auth.jwtAccessSecret));
+    await expect(
+      connectClient(baseUrl, { token: malformedToken, origin: 'https://app.voxora.test' }),
+    ).rejects.toThrow(ERROR_CODES.TOKEN_INVALID);
+
     // Untrusted origin rejected
     const validToken = await tokenService.signAccessToken({
       userId: 'user-socket-1',
       email: 'socket@example.com',
       displayName: 'Socket User',
+      authVersion: 0,
+    });
+    const staleVersionToken = await tokenService.signAccessToken({
+      userId: 'user-socket-versioned',
+      email: 'socket2@example.com',
+      displayName: 'Socket User 2',
+      authVersion: 0,
     });
     await expect(
       connectClient(baseUrl, { token: validToken, origin: 'https://evil.example.com' }),
@@ -143,6 +177,12 @@ describe('Socket.IO Authentication, Origin & Rate-Limiting Integration', () => {
     await expect(
       connectClient(baseUrl, { token: validToken, origin: 'https://app.voxora.test' }),
     ).rejects.toThrow(ERROR_CODES.TOKEN_REVOKED);
+
+    // Stale authVersion rejected even without Redis revocation entry
+    authVersions.set('user-socket-versioned', 1);
+    await expect(
+      connectClient(baseUrl, { token: staleVersionToken, origin: 'https://app.voxora.test' }),
+    ).rejects.toThrow(ERROR_CODES.TOKEN_REVOKED);
   });
 
   it('enforces per-socket, per-user (across sockets), and handshake rate limits', async () => {
@@ -156,6 +196,7 @@ describe('Socket.IO Authentication, Origin & Rate-Limiting Integration', () => {
       userId: 'rate-user-1',
       email: 'rate@example.com',
       displayName: 'Rate User',
+      authVersion: 0,
     });
 
     const client1 = await connectClient(baseUrl, {

@@ -27,11 +27,13 @@ describe('PasswordService and OtpService', () => {
     const hashSame = otpService.hashOtp('alice@example.com', 'registration', '042918');
     const hashOtherEmail = otpService.hashOtp('bob@example.com', 'registration', '042918');
     const hashOtherCode = otpService.hashOtp('alice@example.com', 'registration', '999999');
+    const hashResetPurpose = otpService.hashOtp('alice@example.com', 'password_reset', '042918');
 
     expect(hashA).not.toContain('042918');
     expect(otpService.verifyOtpHash(hashA, hashSame)).toBe(true);
     expect(otpService.verifyOtpHash(hashA, hashOtherEmail)).toBe(false);
     expect(otpService.verifyOtpHash(hashA, hashOtherCode)).toBe(false);
+    expect(otpService.verifyOtpHash(hashA, hashResetPurpose)).toBe(false);
     expect(otpService.verifyOtpHash(hashA, 'invalid-length')).toBe(false);
   });
 });

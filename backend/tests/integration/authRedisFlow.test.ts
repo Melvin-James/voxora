@@ -20,6 +20,7 @@ import {
   buildOtpChallengeKey,
   buildOtpMetaKey,
 } from '../../src/modules/auth/services/inMemoryOtpStore.js';
+import { buildPasswordResetGrantKey } from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { createTestEnv } from '../helpers/testEnv.js';
 
 const REDIS_TEST_URL = process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:6379';
@@ -54,8 +55,11 @@ describe('Auth HTTP + Real Redis + Brevo Provider Integration', () => {
     if (redisClient?.isOpen) {
       for (const userId of createdUserIds.splice(0)) {
         await Promise.all([
-          redisClient.del(buildOtpChallengeKey(userId)),
-          redisClient.del(buildOtpMetaKey(userId)),
+          redisClient.del(buildOtpChallengeKey(userId, 'registration')),
+          redisClient.del(buildOtpMetaKey(userId, 'registration')),
+          redisClient.del(buildOtpChallengeKey(userId, 'password_reset')),
+          redisClient.del(buildOtpMetaKey(userId, 'password_reset')),
+          redisClient.del(buildPasswordResetGrantKey(userId)),
         ]);
       }
       const rlKeys = await redisClient.keys('rl:auth:*');
@@ -304,5 +308,76 @@ describe('Auth HTTP + Real Redis + Brevo Provider Integration', () => {
     expect(outageReg.status).toBe(503);
     expect(outageReg.body.error.code).toBe(ERROR_CODES.SERVICE_UNAVAILABLE);
     expect(await outageApp.userRepository.findByNormalizedEmail('outage@example.com')).toBeNull();
+  });
+
+  it('completes password-reset journey over real Redis + Brevo with atomic concurrent reset protection and session revocation', async () => {
+    const h = setupRealRedisAuthApp();
+    const email = 'reset.redis@example.com';
+
+    await request(h.app).post('/api/v1/auth/register').send({
+      displayName: 'Redis Reset',
+      email,
+      password: 'OldPassword!1',
+      confirmPassword: 'OldPassword!1',
+    });
+    const user = (await h.userRepository.findByNormalizedEmail(email))!;
+    createdUserIds.push(user.id);
+
+    const regOtp = extractOtpFromEmailText(h.sentMailPayloads[0]!.text);
+    const verifyRegRes = await request(h.app)
+      .post('/api/v1/auth/verify-email')
+      .send({ email, otp: regOtp });
+    expect(verifyRegRes.status).toBe(200);
+    const oldAccessToken = verifyRegRes.body.data.accessToken as string;
+
+    const forgotRes = await request(h.app).post('/api/v1/auth/forgot-password').send({ email });
+    expect(forgotRes.status).toBe(202);
+    const resetOtp = extractOtpFromEmailText(h.sentMailPayloads[1]!.text);
+
+    const resetChallengeKey = buildOtpChallengeKey(user.id, 'password_reset');
+    expect(await redisClient.exists(resetChallengeKey)).toBe(1);
+
+    const verifyResetRes = await request(h.app)
+      .post('/api/v1/auth/verify-password-reset-otp')
+      .send({ email, otp: resetOtp });
+    expect(verifyResetRes.status).toBe(200);
+    expect(await redisClient.exists(resetChallengeKey)).toBe(0);
+
+    const grantKey = buildPasswordResetGrantKey(user.id);
+    expect(await redisClient.exists(grantKey)).toBe(1);
+    const resetToken = verifyResetRes.body.data.resetToken as string;
+
+    // Concurrent reset-password requests with the same token -> strictly 1 succeeds, 1 fails
+    const [r1, r2] = await Promise.all([
+      request(h.app).post('/api/v1/auth/reset-password').send({
+        email,
+        resetToken,
+        password: 'NewPassword!2',
+        confirmPassword: 'NewPassword!2',
+      }),
+      request(h.app).post('/api/v1/auth/reset-password').send({
+        email,
+        resetToken,
+        password: 'NewPassword!2',
+        confirmPassword: 'NewPassword!2',
+      }),
+    ]);
+
+    const sortedStatuses = [r1.status, r2.status].sort();
+    expect(sortedStatuses).toEqual([200, 400]);
+    expect(await redisClient.exists(grantKey)).toBe(0);
+
+    // Existing access token revoked immediately in Redis
+    const meAfterReset = await request(h.app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${oldAccessToken}`);
+    expect(meAfterReset.status).toBe(401);
+    expect(meAfterReset.body.error.code).toBe(ERROR_CODES.TOKEN_REVOKED);
+
+    // Login with new password succeeds
+    const loginRes = await request(h.app)
+      .post('/api/v1/auth/login')
+      .send({ email, password: 'NewPassword!2' });
+    expect(loginRes.status).toBe(200);
   });
 });

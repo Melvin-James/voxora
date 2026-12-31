@@ -52,12 +52,14 @@ export const otpCodeSchema = z
   .trim()
   .regex(/^\d{6}$/, 'Verification code must be a 6-digit number');
 
+const confirmPasswordSchema = z.string().min(1, 'Please confirm your password');
+
 export const registerFormSchema = z
   .object({
     displayName: displayNameSchema,
     email: emailSchema,
     password: passwordPolicySchema,
-    confirmPassword: z.string().min(1, 'Please confirm your password'),
+    confirmPassword: confirmPasswordSchema,
   })
   .refine((data) => data.password === data.confirmPassword, {
     path: ['confirmPassword'],
@@ -80,6 +82,27 @@ export const loginFormSchema = z.object({
     ),
 });
 
+export const forgotPasswordFormSchema = z.object({
+  email: emailSchema,
+});
+
+export const verifyPasswordResetOtpFormSchema = z.object({
+  otp: otpCodeSchema,
+});
+
+export const resetPasswordFormSchema = z
+  .object({
+    password: passwordPolicySchema,
+    confirmPassword: confirmPasswordSchema,
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'Passwords do not match',
+  });
+
 export type RegisterFormValues = z.infer<typeof registerFormSchema>;
 export type VerifyEmailFormValues = z.infer<typeof verifyEmailFormSchema>;
 export type LoginFormValues = z.infer<typeof loginFormSchema>;
+export type ForgotPasswordFormValues = z.infer<typeof forgotPasswordFormSchema>;
+export type VerifyPasswordResetOtpFormValues = z.infer<typeof verifyPasswordResetOtpFormSchema>;
+export type ResetPasswordFormValues = z.infer<typeof resetPasswordFormSchema>;
