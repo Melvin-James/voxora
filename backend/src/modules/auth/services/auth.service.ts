@@ -4,6 +4,7 @@ import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
+  ServiceUnavailableError,
   TooManyRequestsError,
   UnauthorizedError,
 } from '../../../common/errors/AppError.js';
@@ -24,8 +25,7 @@ import {
 import type {
   AuthRequestMetadata,
   AuthenticatedUser,
-  EmailOtpChallengeEntity,
-  EmailOtpRepository,
+  OtpStore,
   RefreshSessionRepository,
   TokenRevocationStore,
   UserEntity,
@@ -57,7 +57,7 @@ export interface AuthServiceDependencies {
   authConfig: AuthEnvConfig;
   logger: AppLogger;
   userRepository: UserRepository;
-  emailOtpRepository: EmailOtpRepository;
+  otpStore: OtpStore;
   refreshSessionRepository: RefreshSessionRepository;
   tokenRevocationStore: TokenRevocationStore;
   passwordService: PasswordService;
@@ -85,6 +85,7 @@ export class AuthService {
   public async register(dto: RegisterRequestDto): Promise<RegisterResponseDto> {
     const normalizedEmail = normalizeEmail(dto.email);
     const now = this.nowFn();
+    const nowMs = now.getTime();
 
     const existingUser = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
     if (existingUser && existingUser.emailVerified) {
@@ -94,13 +95,14 @@ export class AuthService {
       );
     }
 
-    let previousChallenge: EmailOtpChallengeEntity | null = null;
     if (existingUser) {
-      previousChallenge = await this.deps.emailOtpRepository.findLatestByEmail(
-        normalizedEmail,
-        'registration',
-      );
-      this.assertResendEligibility(previousChallenge, now);
+      await this.deps.otpStore.assertResendEligible({
+        userId: existingUser.id,
+        purpose: 'registration',
+        cooldownSeconds: this.deps.authConfig.otpResendCooldownSeconds,
+        maxResends: this.deps.authConfig.otpMaxResends,
+        nowMs,
+      });
     }
 
     const passwordHash = await this.deps.passwordService.hashPassword(dto.password);
@@ -134,34 +136,69 @@ export class AuthService {
 
     const otp = this.deps.otpService.generateNumericOtp();
     const otpHash = this.deps.otpService.hashOtp(normalizedEmail, 'registration', otp);
-    const expiresAt = new Date(now.getTime() + this.deps.authConfig.otpTtlSeconds * 1000);
-    const resendCount = previousChallenge ? previousChallenge.resendCount + 1 : 0;
+    const expiresInMinutes = Math.max(1, Math.ceil(this.deps.authConfig.otpTtlSeconds / 60));
 
-    const challenge = await this.deps.emailOtpRepository.issueChallengeReplacingExisting({
-      userId: user.id,
-      normalizedEmail,
-      purpose: 'registration',
-      otpHash,
-      expiresAt,
-      maxAttempts: this.deps.authConfig.otpMaxAttempts,
-      maxResends: this.deps.authConfig.otpMaxResends,
-      resendCount,
-      lastSentAt: now,
-    });
-
-    try {
-      await this.deps.emailProvider.sendRegistrationOtpEmail({
-        to: normalizedEmail,
-        displayName: user.displayName,
-        otp,
-        expiresInMinutes: Math.max(1, Math.ceil(this.deps.authConfig.otpTtlSeconds / 60)),
-      });
-    } catch (error) {
-      await this.deps.emailOtpRepository.deleteById(challenge.id).catch(() => undefined);
-      if (createdNewPendingUser) {
+    if (createdNewPendingUser) {
+      try {
+        await this.deps.otpStore.issueInitialChallenge({
+          userId: user.id,
+          purpose: 'registration',
+          otpHash,
+          ttlSeconds: this.deps.authConfig.otpTtlSeconds,
+          maxAttempts: this.deps.authConfig.otpMaxAttempts,
+          maxResends: this.deps.authConfig.otpMaxResends,
+          nowMs,
+        });
+      } catch (error) {
         await this.deps.userRepository.deletePendingUserById(user.id).catch(() => undefined);
+        throw error;
       }
-      throw error;
+
+      try {
+        await this.deps.emailProvider.sendRegistrationOtpEmail({
+          to: normalizedEmail,
+          displayName: user.displayName,
+          otp,
+          expiresInMinutes,
+        });
+      } catch (error) {
+        await this.deps.otpStore.invalidateForUser(user.id, 'registration').catch(() => undefined);
+        await this.deps.userRepository.deletePendingUserById(user.id).catch(() => undefined);
+        throw error;
+      }
+    } else {
+      const replaced = await this.deps.otpStore.replaceChallengeForResend({
+        userId: user.id,
+        purpose: 'registration',
+        otpHash,
+        ttlSeconds: this.deps.authConfig.otpTtlSeconds,
+        maxAttempts: this.deps.authConfig.otpMaxAttempts,
+        cooldownSeconds: this.deps.authConfig.otpResendCooldownSeconds,
+        maxResends: this.deps.authConfig.otpMaxResends,
+        nowMs,
+      });
+
+      try {
+        await this.deps.emailProvider.sendRegistrationOtpEmail({
+          to: normalizedEmail,
+          displayName: user.displayName,
+          otp,
+          expiresInMinutes,
+        });
+      } catch (error) {
+        await this.deps.otpStore
+          .restoreReplacedChallenge({
+            userId: user.id,
+            purpose: 'registration',
+            expectedChallengeId: replaced.challengeId,
+            expectedMetaNonce: replaced.metaNonce,
+            previousChallenge: replaced.previousChallenge,
+            previousMeta: replaced.previousMeta,
+            nowMs,
+          })
+          .catch(() => undefined);
+        throw error;
+      }
     }
 
     return {
@@ -178,6 +215,7 @@ export class AuthService {
   ): Promise<AuthSessionResult> {
     const normalizedEmail = normalizeEmail(dto.email);
     const now = this.nowFn();
+    const nowMs = now.getTime();
 
     const user = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
     if (!user) {
@@ -196,81 +234,88 @@ export class AuthService {
       throw new ConflictError('This email address is already verified', ERROR_CODES.CONFLICT);
     }
 
-    const challenge = await this.deps.emailOtpRepository.findActiveByEmail(
-      normalizedEmail,
-      'registration',
-    );
-    if (!challenge) {
-      throw new BadRequestError(
-        'Invalid or expired verification code',
-        undefined,
-        ERROR_CODES.OTP_INVALID,
-      );
-    }
-
-    if (challenge.expiresAt.getTime() <= now.getTime()) {
-      throw new BadRequestError(
-        'Verification code has expired. Please request a new one.',
-        undefined,
-        ERROR_CODES.OTP_EXPIRED,
-      );
-    }
-
-    if (challenge.attempts >= challenge.maxAttempts) {
-      throw new TooManyRequestsError(
-        'Maximum verification attempts exceeded. Please request a new verification code.',
-        this.deps.authConfig.otpResendCooldownSeconds,
-        ERROR_CODES.OTP_ATTEMPTS_EXCEEDED,
-      );
-    }
-
-    const candidateHash = this.deps.otpService.hashOtp(
+    const candidateOtpHash = this.deps.otpService.hashOtp(
       normalizedEmail,
       'registration',
       dto.otp.trim(),
     );
 
-    if (!this.deps.otpService.verifyOtpHash(challenge.otpHash, candidateHash)) {
-      const updatedChallenge = await this.deps.emailOtpRepository.incrementAttemptsIfBelowMax(
-        challenge.id,
-      );
+    const verification = await this.deps.otpStore.verifyAndConsume({
+      userId: user.id,
+      purpose: 'registration',
+      candidateOtpHash,
+      nowMs,
+    });
 
-      if (!updatedChallenge || updatedChallenge.attempts >= updatedChallenge.maxAttempts) {
+    switch (verification.status) {
+      case 'not_found':
+        throw new BadRequestError(
+          'Invalid or expired verification code',
+          undefined,
+          ERROR_CODES.OTP_INVALID,
+        );
+      case 'expired':
+        throw new BadRequestError(
+          'Verification code has expired. Please request a new one.',
+          undefined,
+          ERROR_CODES.OTP_EXPIRED,
+        );
+      case 'attempts_exceeded':
         throw new TooManyRequestsError(
           'Maximum verification attempts exceeded. Please request a new verification code.',
           this.deps.authConfig.otpResendCooldownSeconds,
           ERROR_CODES.OTP_ATTEMPTS_EXCEEDED,
         );
+      case 'invalid': {
+        const { remainingAttempts } = verification;
+        throw new BadRequestError(
+          `Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} remaining.`,
+          { remainingAttempts },
+          ERROR_CODES.OTP_INVALID,
+        );
       }
+      case 'verified':
+        break;
+    }
 
-      const remainingAttempts = updatedChallenge.maxAttempts - updatedChallenge.attempts;
-      throw new BadRequestError(
-        `Invalid verification code. ${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} remaining.`,
-        { remainingAttempts },
-        ERROR_CODES.OTP_INVALID,
+    let verifiedUser: UserEntity | null;
+    try {
+      verifiedUser = await this.deps.userRepository.markEmailVerified(user.id, now);
+    } catch (error) {
+      // Clear resend cooldown so the user can immediately request a fresh OTP once MongoDB recovers,
+      // while keeping the consumed OTP permanently invalidated (cannot be reused).
+      await this.deps.otpStore.clearResendState(user.id, 'registration').catch(() => undefined);
+      this.deps.logger.error(
+        { userId: user.id, err: error, recoveryAction: 'resend_verification' },
+        'MongoDB user activation failed after Redis OTP consumption',
+      );
+      throw new ServiceUnavailableError(
+        'Verification code was accepted, but account activation is temporarily unavailable. Please request a new verification code and try again.',
+        { recoveryAction: 'resend_verification' },
+        ERROR_CODES.SERVICE_UNAVAILABLE,
       );
     }
 
-    const consumed = await this.deps.emailOtpRepository.consumeActiveChallenge({
-      challengeId: challenge.id,
-      otpHash: candidateHash,
-      now,
-    });
-
-    if (!consumed) {
-      throw new BadRequestError(
-        'Verification code is invalid or has already been used',
-        undefined,
-        ERROR_CODES.OTP_INVALID,
-      );
-    }
-
-    const verifiedUser = await this.deps.userRepository.markEmailVerified(user.id, now);
     if (!verifiedUser) {
+      await this.deps.otpStore.invalidateForUser(user.id, 'registration').catch(() => undefined);
       throw new ForbiddenError('Unable to activate account', ERROR_CODES.ACCOUNT_SUSPENDED);
     }
 
-    return this.issueSessionForUser(verifiedUser, meta);
+    await this.deps.otpStore.invalidateForUser(user.id, 'registration').catch(() => undefined);
+
+    try {
+      return await this.issueSessionForUser(verifiedUser, meta);
+    } catch (error) {
+      this.deps.logger.error(
+        { userId: verifiedUser.id, err: error, recoveryAction: 'login' },
+        'MongoDB session creation failed after user email verification',
+      );
+      throw new ServiceUnavailableError(
+        'Your email has been verified, but we could not start your session right now. Please sign in to continue.',
+        { recoveryAction: 'login', emailVerified: true },
+        ERROR_CODES.SERVICE_UNAVAILABLE,
+      );
+    }
   }
 
   public async resendVerification(
@@ -278,6 +323,7 @@ export class AuthService {
   ): Promise<ResendVerificationResponseDto> {
     const normalizedEmail = normalizeEmail(dto.email);
     const now = this.nowFn();
+    const nowMs = now.getTime();
 
     const user = await this.deps.userRepository.findByNormalizedEmail(normalizedEmail);
 
@@ -289,27 +335,18 @@ export class AuthService {
       };
     }
 
-    const latestChallenge = await this.deps.emailOtpRepository.findLatestByEmail(
-      normalizedEmail,
-      'registration',
-    );
-    this.assertResendEligibility(latestChallenge, now);
-
     const otp = this.deps.otpService.generateNumericOtp();
     const otpHash = this.deps.otpService.hashOtp(normalizedEmail, 'registration', otp);
-    const expiresAt = new Date(now.getTime() + this.deps.authConfig.otpTtlSeconds * 1000);
-    const nextResendCount = latestChallenge ? latestChallenge.resendCount + 1 : 1;
 
-    const challenge = await this.deps.emailOtpRepository.issueChallengeReplacingExisting({
+    const replaced = await this.deps.otpStore.replaceChallengeForResend({
       userId: user.id,
-      normalizedEmail,
       purpose: 'registration',
       otpHash,
-      expiresAt,
+      ttlSeconds: this.deps.authConfig.otpTtlSeconds,
       maxAttempts: this.deps.authConfig.otpMaxAttempts,
+      cooldownSeconds: this.deps.authConfig.otpResendCooldownSeconds,
       maxResends: this.deps.authConfig.otpMaxResends,
-      resendCount: nextResendCount,
-      lastSentAt: now,
+      nowMs,
     });
 
     try {
@@ -320,7 +357,17 @@ export class AuthService {
         expiresInMinutes: Math.max(1, Math.ceil(this.deps.authConfig.otpTtlSeconds / 60)),
       });
     } catch (error) {
-      await this.deps.emailOtpRepository.deleteById(challenge.id).catch(() => undefined);
+      await this.deps.otpStore
+        .restoreReplacedChallenge({
+          userId: user.id,
+          purpose: 'registration',
+          expectedChallengeId: replaced.challengeId,
+          expectedMetaNonce: replaced.metaNonce,
+          previousChallenge: replaced.previousChallenge,
+          previousMeta: replaced.previousMeta,
+          nowMs,
+        })
+        .catch(() => undefined);
       throw error;
     }
 
@@ -328,6 +375,11 @@ export class AuthService {
       sent: true,
       resendCooldownSeconds: this.deps.authConfig.otpResendCooldownSeconds,
     };
+  }
+
+  public async deletePendingUser(userId: string): Promise<boolean> {
+    await this.deps.otpStore.invalidateForUser(userId, 'registration');
+    return this.deps.userRepository.deletePendingUserById(userId);
   }
 
   public async login(dto: LoginRequestDto, meta: AuthRequestMetadata): Promise<AuthSessionResult> {
@@ -518,34 +570,6 @@ export class AuthService {
     return {
       user: toUserResponseDto(user),
     };
-  }
-
-  private assertResendEligibility(
-    latestChallenge: EmailOtpChallengeEntity | null,
-    now: Date,
-  ): void {
-    if (!latestChallenge) {
-      return;
-    }
-
-    if (latestChallenge.resendCount >= latestChallenge.maxResends) {
-      throw new TooManyRequestsError(
-        'Maximum verification code resends reached. Please wait before trying again.',
-        this.deps.authConfig.otpTtlSeconds,
-        ERROR_CODES.OTP_RESEND_LIMIT_EXCEEDED,
-      );
-    }
-
-    const elapsedMs = now.getTime() - latestChallenge.lastSentAt.getTime();
-    const cooldownMs = this.deps.authConfig.otpResendCooldownSeconds * 1000;
-    if (elapsedMs < cooldownMs) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 1000));
-      throw new TooManyRequestsError(
-        `Please wait ${retryAfterSeconds} seconds before requesting another verification code.`,
-        retryAfterSeconds,
-        ERROR_CODES.OTP_RESEND_COOLDOWN,
-      );
-    }
   }
 
   private async issueSessionForUser(

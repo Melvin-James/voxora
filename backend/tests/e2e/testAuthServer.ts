@@ -7,10 +7,10 @@ import { InMemoryRateLimiter } from '../../src/infrastructure/rateLimit/inMemory
 import { createSocketServer } from '../../src/infrastructure/socket/socketServer.js';
 import { createAuthModule } from '../../src/modules/auth/auth.module.js';
 import {
-  InMemoryEmailOtpRepository,
   InMemoryRefreshSessionRepository,
   InMemoryUserRepository,
 } from '../../src/modules/auth/repositories/inMemoryAuth.repositories.js';
+import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
 
 /**
@@ -33,7 +33,7 @@ async function main() {
 
   const logger = createLogger({ appName: env.appName, level: env.logLevel });
   const userRepository = new InMemoryUserRepository();
-  const emailOtpRepository = new InMemoryEmailOtpRepository();
+  const otpStore = new InMemoryOtpStore({ nowFn: () => Date.now() + timeOffsetMs });
   const refreshSessionRepository = new InMemoryRefreshSessionRepository();
   const tokenRevocationStore = new InMemoryTokenRevocationStore();
   const emailProvider = new MockEmailProvider();
@@ -44,7 +44,7 @@ async function main() {
     logger,
     redisClient: null,
     userRepository,
-    emailOtpRepository,
+    otpStore,
     refreshSessionRepository,
     tokenRevocationStore,
     rateLimiter,
@@ -65,7 +65,7 @@ async function main() {
 
       expressApp.post('/__test/reset', (_req, res) => {
         userRepository.clear();
-        emailOtpRepository.clear();
+        otpStore.clear();
         refreshSessionRepository.clear();
         tokenRevocationStore.clear();
         emailProvider.clear();

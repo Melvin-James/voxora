@@ -10,20 +10,21 @@ import type { RateLimiter } from '../../infrastructure/rateLimit/rateLimit.types
 import { RedisRateLimiter } from '../../infrastructure/rateLimit/redisRateLimiter.js';
 import { SocketRateLimiter } from '../../infrastructure/rateLimit/socketRateLimiter.js';
 import type {
-  EmailOtpRepository,
+  OtpStore,
   RefreshSessionRepository,
   TokenRevocationStore,
   UserRepository,
 } from './auth.types.js';
 import {
-  MongooseEmailOtpRepository,
   MongooseRefreshSessionRepository,
   MongooseUserRepository,
 } from './repositories/mongooseAuth.repositories.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { AuthService } from './services/auth.service.js';
+import { InMemoryOtpStore } from './services/inMemoryOtpStore.js';
 import { OtpService } from './services/otp.service.js';
 import { PasswordService } from './services/password.service.js';
+import { RedisOtpStore } from './services/redisOtpStore.js';
 import { TokenService } from './services/token.service.js';
 import {
   InMemoryTokenRevocationStore,
@@ -35,7 +36,7 @@ export interface CreateAuthModuleOptions {
   logger: AppLogger;
   redisClient: VoxoraRedisClient | null;
   userRepository?: UserRepository;
-  emailOtpRepository?: EmailOtpRepository;
+  otpStore?: OtpStore;
   refreshSessionRepository?: RefreshSessionRepository;
   tokenRevocationStore?: TokenRevocationStore;
   rateLimiter?: RateLimiter;
@@ -87,8 +88,20 @@ export function createAuthModule(options: CreateAuthModuleOptions): AuthModule {
       ? new BrevoSmtpEmailProvider({ config: env.email, logger })
       : new MockEmailProvider());
 
+  const nowMsFn = options.nowFn ? () => options.nowFn!().getTime() : undefined;
+
+  const otpStore: OtpStore =
+    options.otpStore ??
+    (env.redisUrl
+      ? new RedisOtpStore({
+          redisClient,
+          logger,
+          failMode: effectiveFailMode,
+          ...(nowMsFn ? { nowFn: nowMsFn } : {}),
+        })
+      : new InMemoryOtpStore(nowMsFn ? { nowFn: nowMsFn } : undefined));
+
   const userRepository = options.userRepository ?? new MongooseUserRepository();
-  const emailOtpRepository = options.emailOtpRepository ?? new MongooseEmailOtpRepository();
   const refreshSessionRepository =
     options.refreshSessionRepository ?? new MongooseRefreshSessionRepository();
 
@@ -100,7 +113,7 @@ export function createAuthModule(options: CreateAuthModuleOptions): AuthModule {
     authConfig: env.auth,
     logger,
     userRepository,
-    emailOtpRepository,
+    otpStore,
     refreshSessionRepository,
     tokenRevocationStore,
     passwordService,

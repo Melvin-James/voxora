@@ -1,5 +1,5 @@
+import mongoose from 'mongoose';
 import { describe, expect, it } from 'vitest';
-import { EmailOtpModel } from '../../src/modules/auth/models/emailOtp.model.js';
 import { RefreshSessionModel } from '../../src/modules/auth/models/refreshSession.model.js';
 import { UserModel } from '../../src/modules/auth/models/user.model.js';
 
@@ -15,21 +15,8 @@ describe('Auth Mongoose Schemas & Indexes', () => {
     expect(passwordPath.options?.select).toBe(false);
   });
 
-  it('configures EmailOtpModel with TTL index and partial unique unconsumed index', () => {
-    const indexes = EmailOtpModel.schema.indexes();
-    const partialActiveIndex = indexes.find(
-      ([fields, opts]) =>
-        fields.normalizedEmail === 1 &&
-        fields.purpose === 1 &&
-        Boolean(opts?.unique) &&
-        Boolean(opts?.partialFilterExpression),
-    );
-    expect(partialActiveIndex).toBeDefined();
-
-    const ttlIndex = indexes.find(
-      ([fields, opts]) => fields.expiresAt === 1 && opts?.expireAfterSeconds === 0,
-    );
-    expect(ttlIndex).toBeDefined();
+  it('does not register any MongoDB EmailOtp persistence model', () => {
+    expect(mongoose.models.EmailOtp).toBeUndefined();
   });
 
   it('configures RefreshSessionModel with unique tokenHash, familyId, userId/revokedAt, and TTL index', () => {
