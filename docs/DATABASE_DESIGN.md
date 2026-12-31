@@ -29,36 +29,38 @@ All durable Mongoose models are encapsulated behind repository contracts (`UserR
 
 ### 1. `users` (`backend/src/modules/auth/models/user.model.ts`)
 
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `_id` | `ObjectId` | Primary key |
-| `email` | `String` | Required, trimmed |
-| `normalizedEmail` | `String` | Required, trimmed, lowercase, **unique index** |
-| `displayName` | `String` | Required, trimmed, 2–50 chars |
-| `passwordHash` | `String` | Required, Argon2id hash, `select: false` |
-| `emailVerified` | `Boolean` | Required, default `false` |
-| `emailVerifiedAt` | `Date \| null` | Timestamp of successful OTP verification |
-| `status` | `String` | Enum `'pending_verification' \| 'active' \| 'suspended'` |
-| `createdAt`, `updatedAt` | `Date` | Mongoose `timestamps: true` |
+| Field                    | Type           | Constraints / Notes                                                                                                                                                                |
+| ------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_id`                    | `ObjectId`     | Primary key                                                                                                                                                                        |
+| `email`                  | `String`       | Required, trimmed                                                                                                                                                                  |
+| `normalizedEmail`        | `String`       | Required, trimmed, lowercase, **unique index**                                                                                                                                     |
+| `displayName`            | `String`       | Required, trimmed, 2–50 chars                                                                                                                                                      |
+| `passwordHash`           | `String`       | Required, Argon2id hash, `select: false`                                                                                                                                           |
+| `emailVerified`          | `Boolean`      | Required, default `false`                                                                                                                                                          |
+| `emailVerifiedAt`        | `Date \| null` | Timestamp of successful OTP verification                                                                                                                                           |
+| `status`                 | `String`       | Enum `'pending_verification' \| 'active' \| 'suspended'`                                                                                                                           |
+| `authVersion`            | `Number`       | Required, non-negative integer, default `0`; incremented atomically (`$inc`) on password reset (legacy documents omitting this field are treated as `0`; omitted from public DTOs) |
+| `createdAt`, `updatedAt` | `Date`         | Mongoose `timestamps: true`                                                                                                                                                        |
 
 - **Indexes:** `{ normalizedEmail: 1 }` (`unique: true`).
 
 ### 2. `refresh_sessions` (`backend/src/modules/auth/models/refreshSession.model.ts`)
 
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `_id` | `ObjectId` | Primary key |
-| `userId` | `ObjectId` | Ref `User`, required, indexed |
-| `familyId` | `String` | Required, indexed; groups rotated tokens in a session lineage |
-| `tokenHash` | `String` | Required, **unique index**; HMAC-SHA256 of opaque refresh token |
-| `expiresAt` | `Date` | Required (checked explicitly during refresh) |
-| `lastUsedAt` | `Date` | Required |
-| `revokedAt` | `Date \| null` | Default `null` |
-| `revokedReason` | `String \| null` | `'rotated' \| 'logout' \| 'logout_all' \| 'reuse_detected' \| 'concurrent_reuse_detected' \| 'expired' \| 'account_inactive'` |
-| `replacedBySessionId` | `ObjectId \| null` | Linked successor session ID on rotation |
-| `userAgent` | `String \| null` | Request metadata |
-| `ipAddress` | `String \| null` | Request metadata |
-| `createdAt`, `updatedAt` | `Date` | Mongoose `timestamps: true` |
+| Field                    | Type               | Constraints / Notes                                                                                                                                                          |
+| ------------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_id`                    | `ObjectId`         | Primary key                                                                                                                                                                  |
+| `userId`                 | `ObjectId`         | Ref `User`, required, indexed                                                                                                                                                |
+| `familyId`               | `String`           | Required, indexed; groups rotated tokens in a session lineage                                                                                                                |
+| `tokenHash`              | `String`           | Required, **unique index**; HMAC-SHA256 of opaque refresh token                                                                                                              |
+| `authVersion`            | `Number`           | Required, non-negative integer, default `0`; copied from verified user snapshot at issuance and preserved across rotation                                                    |
+| `expiresAt`              | `Date`             | Required (checked explicitly during refresh)                                                                                                                                 |
+| `lastUsedAt`             | `Date`             | Required                                                                                                                                                                     |
+| `revokedAt`              | `Date \| null`     | Default `null`                                                                                                                                                               |
+| `revokedReason`          | `String \| null`   | `'rotated' \| 'logout' \| 'logout_all' \| 'password_reset' \| 'auth_version_mismatch' \| 'reuse_detected' \| 'concurrent_reuse_detected' \| 'expired' \| 'account_inactive'` |
+| `replacedBySessionId`    | `ObjectId \| null` | Linked successor session ID on rotation                                                                                                                                      |
+| `userAgent`              | `String \| null`   | Request metadata                                                                                                                                                             |
+| `ipAddress`              | `String \| null`   | Request metadata                                                                                                                                                             |
+| `createdAt`, `updatedAt` | `Date`             | Mongoose `timestamps: true`                                                                                                                                                  |
 
 - **Indexes:**
   - `{ tokenHash: 1 }` (`unique: true`)
@@ -68,16 +70,19 @@ All durable Mongoose models are encapsulated behind repository contracts (`UserR
 
 ### 3. Redis Key Patterns (Authentication, OTP & Rate Limiting)
 
-| Key Pattern | Value / Purpose | TTL |
-| --- | --- | --- |
-| `voxora:auth:otp:{userId}` | Redis Hash (`otpHash`, `purpose`, `attempts`, `maxAttempts`, `expiresAtMs`, `createdAtMs`, `challengeId`); verified/deleted atomically via Lua | `OTP_TTL_SECONDS` (`600s` default); deleted immediately on verify, max attempts, or pending user deletion |
-| `voxora:auth:otp:meta:{userId}` | Redis Hash (`purpose`, `lastSentAtMs`, `resendCount`, `maxResends`, `expiresAtMs`, `metaNonce`); preserves cooldown & resend limit across max-attempt challenge deletions | `OTP_TTL_SECONDS` (`600s` default); deleted on verification or pending user deletion |
-| `rl:{scope}:{identifier}` | Atomic Lua request counter (`INCR` + `PEXPIRE`) | Configured window (e.g. `10s`–`900s`) |
-| `rl:socket:handshake:ip:{ip}` | WebSocket handshake IP counter | `60s` default |
-| `rl:socket:user:{userId}` | Per-user WebSocket event counter across connections | `10s` default |
-| `rl:socket:conn:{socketId}` | Per-socket WebSocket event counter | `10s` default |
-| `auth:revoked:jti:{jti}` | `'1'` — blacklisted access token `jti` on `logout` / `logout-all` | Remaining access-token TTL |
-| `auth:revoked:user:{userId}` | Epoch ms cutoff timestamp from `logout-all` | `JWT_ACCESS_TTL_SECONDS` (`900s` default) |
+| Key Pattern                                    | Value / Purpose                                                                                                                                                       | TTL                                                                                                       |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `voxora:auth:otp:{userId}`                     | Redis Hash for `registration` OTP (`otpHash`, `purpose`, `attempts`, `maxAttempts`, `expiresAtMs`, `createdAtMs`, `challengeId`); verified/deleted atomically via Lua | `OTP_TTL_SECONDS` (`600s` default); deleted immediately on verify, max attempts, or pending user deletion |
+| `voxora:auth:otp:meta:{userId}`                | Redis Hash for `registration` resend metadata (`purpose`, `lastSentAtMs`, `resendCount`, `maxResends`, `expiresAtMs`, `metaNonce`)                                    | `OTP_TTL_SECONDS` (`600s` default); deleted on verification or pending user deletion                      |
+| `voxora:auth:otp:password_reset:{userId}`      | Redis Hash for isolated `password_reset` OTP challenge; verified/deleted atomically via Lua                                                                           | `OTP_TTL_SECONDS` (`600s` default); deleted immediately on verify, max attempts, or reset completion      |
+| `voxora:auth:otp:meta:password_reset:{userId}` | Redis Hash for isolated `password_reset` resend cooldown & count metadata                                                                                             | `OTP_TTL_SECONDS` (`600s` default); deleted on reset completion                                           |
+| `voxora:auth:password-reset:grant:{userId}`    | Redis Hash (`tokenHash` SHA-256 of 32-byte opaque `resetToken`, `expiresAtMs`, `createdAtMs`); single active grant per user, consumed/deleted atomically via Lua      | `300s` (`5m`); deleted immediately upon consumption                                                       |
+| `rl:{scope}:{identifier}`                      | Atomic Lua request counter (`INCR` + `PEXPIRE`)                                                                                                                       | Configured window (e.g. `10s`–`900s`)                                                                     |
+| `rl:socket:handshake:ip:{ip}`                  | WebSocket handshake IP counter                                                                                                                                        | `60s` default                                                                                             |
+| `rl:socket:user:{userId}`                      | Per-user WebSocket event counter across connections                                                                                                                   | `10s` default                                                                                             |
+| `rl:socket:conn:{socketId}`                    | Per-socket WebSocket event counter                                                                                                                                    | `10s` default                                                                                             |
+| `auth:revoked:jti:{jti}`                       | `'1'` — blacklisted access token `jti` on `logout` / `logout-all`                                                                                                     | Remaining access-token TTL                                                                                |
+| `auth:revoked:user:{userId}`                   | Epoch ms cutoff timestamp from `logout-all`                                                                                                                           | `JWT_ACCESS_TTL_SECONDS` (`900s` default)                                                                 |
 
 ## Planned Future Collections
 
@@ -91,3 +96,4 @@ All durable Mongoose models are encapsulated behind repository contracts (`UserR
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
+- [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)

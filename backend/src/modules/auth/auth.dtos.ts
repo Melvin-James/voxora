@@ -43,6 +43,20 @@ export interface LogoutAllResponseDto {
   revokedCount: number;
 }
 
+export interface ForgotPasswordResponseDto {
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}
+
+export interface VerifyPasswordResetOtpResponseDto {
+  resetToken: string;
+  expiresInSeconds: number;
+}
+
+export interface ResetPasswordResponseDto {
+  reset: boolean;
+}
+
 export function toUserResponseDto(user: UserEntity): UserResponseDto {
   return {
     id: user.id,

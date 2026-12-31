@@ -1,5 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const backendPort = process.env.E2E_BACKEND_PORT || '4000';
+
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: false,
@@ -20,7 +22,7 @@ export default defineConfig({
   webServer: [
     {
       command: 'node ../backend/node_modules/.bin/tsx ../backend/tests/e2e/testAuthServer.ts',
-      url: 'http://localhost:4000/__test/health',
+      url: `http://localhost:${backendPort}/__test/health`,
       reuseExistingServer: !process.env.CI,
       timeout: 60000,
     },

@@ -7,7 +7,7 @@ For full engineering standards, SOLID rules, and Request/Response DTO contracts,
 ## Responsibility and Scope
 
 - Expose the versioned HTTP REST API (`/api/v1`) with security headers (`helmet`), configurable `trust proxy`, explicit CORS allowlist (`credentials: true`), cookie parsing (`cookie-parser`), bounded body parsing (`100kb`), request ID correlation logging (with OTP/credential/SMTP redaction), reusable Zod validation, and centralized error handling.
-- Provide complete user registration, **Brevo SMTP email OTP verification**, Argon2id password hashing, JWT access tokens, `HttpOnly` rotating refresh tokens with family reuse detection, Redis `jti`/user revocation, **Redis temporary email OTP storage**, cross-origin CSRF enforcement, and **Upstash Redis-backed rate limiting**.
+- Provide complete user registration, **Brevo SMTP email OTP verification**, **forgot-password & single-use password reset**, Argon2id password hashing, JWT access tokens, `HttpOnly` rotating refresh tokens with family reuse detection, Redis `jti`/user revocation, **Redis temporary email OTP storage**, cross-origin CSRF enforcement, and **Upstash Redis-backed rate limiting**.
 - Authenticate Socket.IO handshakes using the shared JWT + Redis revocation service and enforce per-user and per-socket event rate limits.
 - Distinguish liveness (`/api/v1/health`, `/live`) from dependency readiness (`/api/v1/health/ready`).
 

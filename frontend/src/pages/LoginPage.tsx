@@ -55,7 +55,7 @@ export function LoginPage() {
       const state = location.state as LoginLocationState | null;
       const destination =
         state?.from?.pathname &&
-        !['/login', '/register', '/verify-email'].includes(state.from.pathname)
+        !['/login', '/register', '/verify-email', '/forgot-password'].includes(state.from.pathname)
           ? `${state.from.pathname}${state.from.search ?? ''}`
           : '/dashboard';
 
@@ -167,6 +167,12 @@ export function LoginPage() {
             {...register('password')}
           />
         </FormField>
+
+        <div className="flex justify-end">
+          <Link to="/forgot-password" className="text-sm font-medium text-brand hover:underline">
+            Forgot password?
+          </Link>
+        </div>
 
         <Button type="submit" className="w-full" disabled={isBusy}>
           {isBusy ? 'Signing in…' : 'Sign in'}

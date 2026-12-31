@@ -19,7 +19,7 @@ export function GuestOnlyRoute() {
     const state = location.state as LocationState | null;
     const destination =
       state?.from?.pathname &&
-      !['/login', '/register', '/verify-email'].includes(state.from.pathname)
+      !['/login', '/register', '/verify-email', '/forgot-password'].includes(state.from.pathname)
         ? `${state.from.pathname}${state.from.search ?? ''}`
         : '/dashboard';
     return <Navigate to={destination} replace />;

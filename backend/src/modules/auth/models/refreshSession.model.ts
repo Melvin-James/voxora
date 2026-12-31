@@ -18,6 +18,12 @@ const refreshSessionSchema = new Schema(
       required: true,
       unique: true,
     },
+    authVersion: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+    },
     expiresAt: {
       type: Date,
       required: true,

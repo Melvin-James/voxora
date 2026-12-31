@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { describe, expect, it } from 'vitest';
+import { toUserResponseDto } from '../../src/modules/auth/auth.dtos.js';
 import { RefreshSessionModel } from '../../src/modules/auth/models/refreshSession.model.js';
 import { UserModel } from '../../src/modules/auth/models/user.model.js';
 
@@ -13,6 +14,29 @@ describe('Auth Mongoose Schemas & Indexes', () => {
       options?: { select?: boolean };
     };
     expect(passwordPath.options?.select).toBe(false);
+
+    const authVersionPath = UserModel.schema.path('authVersion') as {
+      options?: { required?: boolean; default?: number; min?: number };
+    };
+    expect(authVersionPath.options?.required).toBe(true);
+    expect(authVersionPath.options?.default).toBe(0);
+    expect(authVersionPath.options?.min).toBe(0);
+
+    const dto = toUserResponseDto({
+      id: 'user-1',
+      email: 'Alice@Example.com',
+      normalizedEmail: 'alice@example.com',
+      displayName: 'Alice',
+      passwordHash: 'secret-hash',
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
+      status: 'active',
+      authVersion: 3,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    expect('authVersion' in dto).toBe(false);
+    expect('passwordHash' in dto).toBe(false);
   });
 
   it('does not register any MongoDB EmailOtp persistence model', () => {
@@ -33,5 +57,12 @@ describe('Auth Mongoose Schemas & Indexes', () => {
       ([fields, opts]) => fields.expiresAt === 1 && opts?.expireAfterSeconds === 0,
     );
     expect(ttlIndex).toBeDefined();
+
+    const sessionAuthVersionPath = RefreshSessionModel.schema.path('authVersion') as {
+      options?: { required?: boolean; default?: number; min?: number };
+    };
+    expect(sessionAuthVersionPath.options?.required).toBe(true);
+    expect(sessionAuthVersionPath.options?.default).toBe(0);
+    expect(sessionAuthVersionPath.options?.min).toBe(0);
   });
 });

@@ -17,6 +17,13 @@ import {
 } from '../models/refreshSession.model.js';
 import { UserModel, type UserDocument } from '../models/user.model.js';
 
+function normalizeAuthVersion(value: unknown): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  return 0;
+}
+
 function mapUserDoc(doc: UserDocument): UserEntity {
   return {
     id: doc._id.toString(),
@@ -27,6 +34,7 @@ function mapUserDoc(doc: UserDocument): UserEntity {
     emailVerified: doc.emailVerified,
     emailVerifiedAt: doc.emailVerifiedAt ?? null,
     status: doc.status as UserAccountStatus,
+    authVersion: normalizeAuthVersion(doc.authVersion),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
@@ -38,6 +46,7 @@ function mapSessionDoc(doc: RefreshSessionDocument): RefreshSessionEntity {
     userId: doc.userId.toString(),
     familyId: doc.familyId,
     tokenHash: doc.tokenHash,
+    authVersion: normalizeAuthVersion(doc.authVersion),
     expiresAt: doc.expiresAt,
     lastUsedAt: doc.lastUsedAt,
     revokedAt: doc.revokedAt ?? null,
@@ -73,6 +82,26 @@ export class MongooseUserRepository implements UserRepository {
     return doc ? mapUserDoc(doc) : null;
   }
 
+  public async getAuthoritativeAuthVersion(userId: string): Promise<number | null> {
+    if (!mongoose.isValidObjectId(userId)) {
+      return null;
+    }
+    const doc = await UserModel.findOne({
+      _id: userId,
+      emailVerified: true,
+      status: 'active',
+    })
+      .select('authVersion')
+      .lean()
+      .exec();
+
+    if (!doc) {
+      return null;
+    }
+
+    return normalizeAuthVersion(doc.authVersion);
+  }
+
   public async createPendingUser(input: CreatePendingUserInput): Promise<UserEntity> {
     try {
       const doc = await UserModel.create({
@@ -83,6 +112,7 @@ export class MongooseUserRepository implements UserRepository {
         emailVerified: false,
         emailVerifiedAt: null,
         status: 'pending_verification',
+        authVersion: 0,
       });
       return mapUserDoc(doc);
     } catch (error) {
@@ -138,6 +168,31 @@ export class MongooseUserRepository implements UserRepository {
     return doc ? mapUserDoc(doc) : null;
   }
 
+  public async updatePasswordHash(
+    userId: string,
+    passwordHash: string,
+  ): Promise<UserEntity | null> {
+    if (!mongoose.isValidObjectId(userId)) {
+      return null;
+    }
+    const doc = await UserModel.findOneAndUpdate(
+      { _id: userId, emailVerified: true, status: 'active' },
+      {
+        $set: {
+          passwordHash,
+        },
+        $inc: {
+          authVersion: 1,
+        },
+      },
+      { new: true },
+    )
+      .select('+passwordHash')
+      .exec();
+
+    return doc ? mapUserDoc(doc) : null;
+  }
+
   public async deletePendingUserById(userId: string): Promise<boolean> {
     if (!mongoose.isValidObjectId(userId)) {
       return false;
@@ -159,6 +214,7 @@ export class MongooseRefreshSessionRepository implements RefreshSessionRepositor
       userId: new mongoose.Types.ObjectId(input.userId),
       familyId: input.familyId,
       tokenHash: input.tokenHash,
+      authVersion: normalizeAuthVersion(input.authVersion),
       expiresAt: input.expiresAt,
       lastUsedAt: new Date(),
       revokedAt: null,

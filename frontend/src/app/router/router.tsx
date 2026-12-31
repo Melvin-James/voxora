@@ -5,6 +5,7 @@ import { AppLayout } from '@/layouts/AppLayout';
 import { LandingPage } from '@/pages/LandingPage';
 import {
   LazyDashboardPage,
+  LazyForgotPasswordPage,
   LazyLoginPage,
   LazyNotFoundPage,
   LazyRegisterPage,
@@ -39,6 +40,10 @@ export const routes: RouteObject[] = [
           {
             path: 'login',
             element: <LazyLoginPage />,
+          },
+          {
+            path: 'forgot-password',
+            element: <LazyForgotPasswordPage />,
           },
         ],
       },

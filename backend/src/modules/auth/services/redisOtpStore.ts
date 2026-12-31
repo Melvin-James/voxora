@@ -56,6 +56,7 @@ local maxResends = tonumber(ARGV[4])
 local ttlMs = tonumber(ARGV[5])
 local newMetaNonce = ARGV[6]
 local newExpiresAtMs = tonumber(ARGV[7])
+local initialResendCount = tonumber(ARGV[8]) or 1
 
 local hasPrev = 0
 local prevPurpose = ''
@@ -64,7 +65,7 @@ local prevResendCount = ''
 local prevMaxResends = ''
 local prevExpiresAtMs = ''
 local prevNonce = ''
-local nextResendCount = 1
+local nextResendCount = initialResendCount
 
 if redis.call('EXISTS', KEYS[1]) == 1 then
   local vals = redis.call('HMGET', KEYS[1], 'purpose', 'lastSentAtMs', 'resendCount', 'maxResends', 'expiresAtMs', 'metaNonce')
@@ -547,6 +548,7 @@ export class RedisOtpStore implements OtpStore {
             String(ttlMs),
             newMetaNonce,
             String(expiresAtMs),
+            String(input.initialResendCount ?? 1),
           ],
         });
 
@@ -590,9 +592,14 @@ export class RedisOtpStore implements OtpStore {
             ],
           });
         } catch (error) {
-          await this.restoreMetaCas(client, metaKey, newMetaNonce, previousMeta, nowMs).catch(
-            () => undefined,
-          );
+          await this.restoreMetaCas(
+            client,
+            metaKey,
+            input.purpose,
+            newMetaNonce,
+            previousMeta,
+            nowMs,
+          ).catch(() => undefined);
           throw error;
         }
 
@@ -638,6 +645,7 @@ export class RedisOtpStore implements OtpStore {
         await this.restoreMetaCas(
           client,
           metaKey,
+          input.purpose,
           input.expectedMetaNonce,
           input.previousMeta,
           nowMs,
@@ -746,6 +754,7 @@ export class RedisOtpStore implements OtpStore {
   private async restoreMetaCas(
     client: RedisOtpClient,
     metaKey: string,
+    purpose: OtpPurpose,
     expectedMetaNonce: string,
     previousMeta: OtpResendMetaSnapshot | null,
     nowMs: number,
@@ -755,7 +764,7 @@ export class RedisOtpStore implements OtpStore {
       arguments: [
         expectedMetaNonce,
         previousMeta ? '1' : '0',
-        previousMeta?.purpose ?? 'registration',
+        previousMeta?.purpose ?? purpose,
         String(previousMeta?.lastSentAtMs ?? 0),
         String(previousMeta?.resendCount ?? 0),
         String(previousMeta?.maxResends ?? 0),

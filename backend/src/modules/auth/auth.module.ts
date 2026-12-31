@@ -11,6 +11,7 @@ import { RedisRateLimiter } from '../../infrastructure/rateLimit/redisRateLimite
 import { SocketRateLimiter } from '../../infrastructure/rateLimit/socketRateLimiter.js';
 import type {
   OtpStore,
+  PasswordResetGrantStore,
   RefreshSessionRepository,
   TokenRevocationStore,
   UserRepository,
@@ -24,6 +25,10 @@ import { AuthService } from './services/auth.service.js';
 import { InMemoryOtpStore } from './services/inMemoryOtpStore.js';
 import { OtpService } from './services/otp.service.js';
 import { PasswordService } from './services/password.service.js';
+import {
+  InMemoryPasswordResetGrantStore,
+  RedisPasswordResetGrantStore,
+} from './services/passwordResetGrantStore.js';
 import { RedisOtpStore } from './services/redisOtpStore.js';
 import { TokenService } from './services/token.service.js';
 import {
@@ -37,6 +42,7 @@ export interface CreateAuthModuleOptions {
   redisClient: VoxoraRedisClient | null;
   userRepository?: UserRepository;
   otpStore?: OtpStore;
+  passwordResetGrantStore?: PasswordResetGrantStore;
   refreshSessionRepository?: RefreshSessionRepository;
   tokenRevocationStore?: TokenRevocationStore;
   rateLimiter?: RateLimiter;
@@ -101,19 +107,31 @@ export function createAuthModule(options: CreateAuthModuleOptions): AuthModule {
         })
       : new InMemoryOtpStore(nowMsFn ? { nowFn: nowMsFn } : undefined));
 
+  const passwordResetGrantStore: PasswordResetGrantStore =
+    options.passwordResetGrantStore ??
+    (env.redisUrl
+      ? new RedisPasswordResetGrantStore({
+          redisClient,
+          logger,
+          failMode: effectiveFailMode,
+          ...(nowMsFn ? { nowFn: nowMsFn } : {}),
+        })
+      : new InMemoryPasswordResetGrantStore(nowMsFn ? { nowFn: nowMsFn } : undefined));
+
   const userRepository = options.userRepository ?? new MongooseUserRepository();
   const refreshSessionRepository =
     options.refreshSessionRepository ?? new MongooseRefreshSessionRepository();
 
   const passwordService = new PasswordService();
   const otpService = new OtpService(env.auth.otpHmacSecret);
-  const tokenService = new TokenService(env.auth, tokenRevocationStore);
+  const tokenService = new TokenService(env.auth, tokenRevocationStore, userRepository, nowMsFn);
 
   const authService = new AuthService({
     authConfig: env.auth,
     logger,
     userRepository,
     otpStore,
+    passwordResetGrantStore,
     refreshSessionRepository,
     tokenRevocationStore,
     passwordService,

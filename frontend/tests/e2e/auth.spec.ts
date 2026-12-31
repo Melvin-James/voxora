@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-const BACKEND_BASE = 'http://localhost:4000';
+const BACKEND_BASE = `http://localhost:${process.env.E2E_BACKEND_PORT || '4000'}`;
 
 async function fetchLatestOtp(email: string): Promise<string> {
   const response = await fetch(
@@ -136,5 +136,83 @@ test.describe('Authentication & Email OTP Verification E2E Journeys', () => {
     await page.getByLabel(/^Password/i).fill('StrongPassword!1');
     await page.getByRole('button', { name: /Sign in/i }).click();
     await expect(page).toHaveURL(/\/dashboard$/);
+  });
+
+  test('completes full forgot-password -> OTP verify -> password reset -> rejects old password -> signs in with new password', async ({
+    page,
+  }) => {
+    const email = 'reset.e2e@example.com';
+
+    // 1. Register and verify an account first, then sign out to /login
+    await page.goto('/register');
+    await page.getByLabel(/Display name/i).fill('Reset E2E User');
+    await page.getByLabel(/Email address/i).fill(email);
+    await page.getByLabel(/^Password/i).fill('OldPassword!1');
+    await page.getByLabel(/Confirm password/i).fill('OldPassword!1');
+    await page.getByRole('button', { name: /Create account/i }).click();
+
+    await expect(page).toHaveURL(/\/verify-email$/);
+    const regOtp = await fetchLatestOtp(email);
+    await page.getByLabel(/6-digit verification code/i).fill(regOtp);
+    await page.getByRole('button', { name: /Verify & continue/i }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+
+    await page
+      .getByRole('button', { name: /^Sign out$/i })
+      .first()
+      .click();
+    await expect(page).toHaveURL(/\/login$/);
+
+    // 2. Open Forgot password? from Login
+    await page.getByRole('link', { name: /Forgot password\?/i }).click();
+    await expect(page).toHaveURL(/\/forgot-password$/);
+
+    // 3. Submit registered email to request reset OTP
+    await page.getByLabel(/Email address/i).fill(email);
+    await page.getByRole('button', { name: /Send reset code/i }).click();
+    await expect(page.getByRole('heading', { name: /Enter reset code/i })).toBeVisible();
+
+    // 4. Invalid OTP fails inline cleanly
+    const resetOtp = await fetchLatestOtp(email);
+    const wrongOtp = resetOtp === '000000' ? '111111' : '000000';
+    await page.getByLabel(/6-digit verification code/i).fill(wrongOtp);
+    await page.getByRole('button', { name: /Verify code/i }).click();
+    await expect(page.getByRole('alert')).toContainText(/Invalid verification code/i);
+
+    // 5. Valid OTP authorizes password reset step
+    await page.getByLabel(/6-digit verification code/i).fill(resetOtp);
+    await page.getByRole('button', { name: /Verify code/i }).click();
+    await expect(page.getByRole('heading', { name: /Set new password/i })).toBeVisible();
+
+    // 6. Mismatched confirm password fails inline
+    await page.getByLabel(/^New password/i).fill('NewPassword!2');
+    await page.getByLabel(/Confirm new password/i).fill('Mismatch!2');
+    await page.getByRole('button', { name: /Reset password/i }).click();
+    await expect(page.getByText(/Passwords do not match/i)).toBeVisible();
+
+    // 7. Confirm matching strong password -> resets and redirects to /login
+    await page.getByLabel(/Confirm new password/i).fill('NewPassword!2');
+    await page.getByRole('button', { name: /Reset password/i }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByText(/Password reset successful/i)).toBeVisible();
+
+    // Reset grant must never touch localStorage or sessionStorage
+    const storageSizes = await page.evaluate(() => ({
+      local: window.localStorage.length,
+      session: window.sessionStorage.length,
+    }));
+    expect(storageSizes).toEqual({ local: 0, session: 0 });
+
+    // 8. Old password is rejected
+    await page.getByLabel(/Email address/i).fill(email);
+    await page.getByLabel(/^Password/i).fill('OldPassword!1');
+    await page.getByRole('button', { name: /Sign in/i }).click();
+    await expect(page.getByRole('alert')).toContainText(/Invalid email or password/i);
+
+    // 9. New password signs in cleanly
+    await page.getByLabel(/^Password/i).fill('NewPassword!2');
+    await page.getByRole('button', { name: /Sign in/i }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: /Welcome, Reset E2E User/i })).toBeVisible();
   });
 });

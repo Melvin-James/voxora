@@ -1,6 +1,6 @@
 export type UserAccountStatus = 'pending_verification' | 'active' | 'suspended';
 
-export type OtpPurpose = 'registration';
+export type OtpPurpose = 'registration' | 'password_reset';
 
 export interface UserEntity {
   id: string;
@@ -11,6 +11,7 @@ export interface UserEntity {
   emailVerified: boolean;
   emailVerifiedAt: Date | null;
   status: UserAccountStatus;
+  authVersion: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -64,6 +65,7 @@ export interface ReplaceOtpForResendInput {
   maxAttempts: number;
   cooldownSeconds: number;
   maxResends: number;
+  initialResendCount?: number;
   nowMs?: number;
 }
 
@@ -118,6 +120,7 @@ export interface RefreshSessionEntity {
   userId: string;
   familyId: string;
   tokenHash: string;
+  authVersion: number;
   expiresAt: Date;
   lastUsedAt: Date;
   revokedAt: Date | null;
@@ -133,6 +136,7 @@ export interface AuthenticatedUser {
   userId: string;
   email: string;
   displayName: string;
+  authVersion: number;
   jti: string;
   iat: number;
   exp: number;
@@ -157,12 +161,17 @@ export interface UpdatePendingUserInput {
   passwordHash: string;
 }
 
-export interface UserRepository {
+export interface AuthVersionReader {
+  getAuthoritativeAuthVersion(userId: string): Promise<number | null>;
+}
+
+export interface UserRepository extends AuthVersionReader {
   findByNormalizedEmail(normalizedEmail: string): Promise<UserEntity | null>;
   findById(userId: string): Promise<UserEntity | null>;
   createPendingUser(input: CreatePendingUserInput): Promise<UserEntity>;
   updatePendingUser(input: UpdatePendingUserInput): Promise<UserEntity | null>;
   markEmailVerified(userId: string, verifiedAt: Date): Promise<UserEntity | null>;
+  updatePasswordHash(userId: string, passwordHash: string): Promise<UserEntity | null>;
   deletePendingUserById(userId: string): Promise<boolean>;
 }
 
@@ -171,6 +180,7 @@ export interface CreateRefreshSessionInput {
   userId: string;
   familyId: string;
   tokenHash: string;
+  authVersion: number;
   expiresAt: Date;
   userAgent: string | null;
   ipAddress: string | null;
@@ -188,6 +198,28 @@ export interface RefreshSessionRepository {
   revokeByTokenHash(tokenHash: string, reason: string, now: Date): Promise<boolean>;
   revokeFamily(familyId: string, reason: string, now: Date): Promise<number>;
   revokeAllForUser(userId: string, reason: string, now: Date): Promise<number>;
+}
+
+export interface IssuePasswordResetGrantInput {
+  userId: string;
+  tokenHash: string;
+  ttlSeconds: number;
+  nowMs?: number;
+}
+
+export interface ConsumePasswordResetGrantInput {
+  userId: string;
+  candidateTokenHash: string;
+  nowMs?: number;
+}
+
+export type ConsumePasswordResetGrantResult =
+  { status: 'consumed' } | { status: 'not_found' } | { status: 'expired' } | { status: 'invalid' };
+
+export interface PasswordResetGrantStore {
+  issueGrant(input: IssuePasswordResetGrantInput): Promise<void>;
+  consumeGrant(input: ConsumePasswordResetGrantInput): Promise<ConsumePasswordResetGrantResult>;
+  invalidateGrant(userId: string): Promise<void>;
 }
 
 export interface TokenRevocationStore {

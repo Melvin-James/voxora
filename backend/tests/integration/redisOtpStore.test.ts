@@ -12,6 +12,12 @@ import {
   buildOtpChallengeKey,
   buildOtpMetaKey,
 } from '../../src/modules/auth/services/inMemoryOtpStore.js';
+import {
+  buildPasswordResetGrantKey,
+  generatePasswordResetToken,
+  hashPasswordResetToken,
+  RedisPasswordResetGrantStore,
+} from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { RedisOtpStore } from '../../src/modules/auth/services/redisOtpStore.js';
 
 const REDIS_TEST_URL = process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:6379';
@@ -44,7 +50,13 @@ describe('RedisOtpStore Real Redis Integration Tests', () => {
     if (client?.isOpen && trackedUserIds.size > 0) {
       const keysToDelete: string[] = [];
       for (const userId of trackedUserIds) {
-        keysToDelete.push(buildOtpChallengeKey(userId), buildOtpMetaKey(userId));
+        keysToDelete.push(
+          buildOtpChallengeKey(userId, 'registration'),
+          buildOtpMetaKey(userId, 'registration'),
+          buildOtpChallengeKey(userId, 'password_reset'),
+          buildOtpMetaKey(userId, 'password_reset'),
+          buildPasswordResetGrantKey(userId),
+        );
       }
       await Promise.all(keysToDelete.map((key) => client.del(key)));
       trackedUserIds.clear();
@@ -473,5 +485,110 @@ describe('RedisOtpStore Real Redis Integration Tests', () => {
     await store.invalidateForUser(userRace, 'registration');
     expect(await client.exists(buildOtpChallengeKey(userRace))).toBe(0);
     expect(await client.exists(buildOtpMetaKey(userRace))).toBe(0);
+  });
+
+  it('isolates registration and password_reset OTP keys in Redis and consumes password-reset grants atomically', async () => {
+    let nowMs = Date.now();
+    const otpStore = new RedisOtpStore({
+      redisClient: client,
+      logger,
+      failMode: 'closed',
+      nowFn: () => nowMs,
+    });
+    const grantStore = new RedisPasswordResetGrantStore({
+      redisClient: client,
+      logger,
+      failMode: 'closed',
+      nowFn: () => nowMs,
+    });
+
+    const userId = newUserId();
+    const regHash = otpService.hashOtp('iso@example.com', 'registration', '111222');
+    const resetHash = otpService.hashOtp('iso@example.com', 'password_reset', '333444');
+
+    await otpStore.issueInitialChallenge({
+      userId,
+      purpose: 'registration',
+      otpHash: regHash,
+      ttlSeconds: 600,
+      maxAttempts: 5,
+      maxResends: 5,
+      nowMs,
+    });
+    await otpStore.issueInitialChallenge({
+      userId,
+      purpose: 'password_reset',
+      otpHash: resetHash,
+      ttlSeconds: 600,
+      maxAttempts: 5,
+      maxResends: 5,
+      nowMs,
+    });
+
+    expect(buildOtpChallengeKey(userId, 'registration')).toBe(`voxora:auth:otp:${userId}`);
+    expect(buildOtpChallengeKey(userId, 'password_reset')).toBe(
+      `voxora:auth:otp:password_reset:${userId}`,
+    );
+
+    // Registration OTP fails against password_reset, and vice versa
+    expect(
+      await otpStore.verifyAndConsume({
+        userId,
+        purpose: 'password_reset',
+        candidateOtpHash: regHash,
+        nowMs,
+      }),
+    ).toMatchObject({ status: 'invalid', attempts: 1 });
+    expect((await client.hGetAll(buildOtpChallengeKey(userId, 'registration'))).attempts).toBe('0');
+
+    // Password-reset grant: SHA-256 hash stored at namespaced key with 300s TTL, atomic single consumption
+    const token1 = generatePasswordResetToken();
+    const token2 = generatePasswordResetToken();
+    const hash1 = hashPasswordResetToken(token1);
+    const hash2 = hashPasswordResetToken(token2);
+
+    await grantStore.issueGrant({ userId, tokenHash: hash1, ttlSeconds: 300, nowMs });
+    await grantStore.issueGrant({ userId, tokenHash: hash2, ttlSeconds: 300, nowMs });
+
+    const grantKey = buildPasswordResetGrantKey(userId);
+    const storedGrant = await client.hGetAll(grantKey);
+    expect(storedGrant.tokenHash).toBe(hash2);
+    expect(JSON.stringify(storedGrant)).not.toContain(token2);
+    expect(await client.ttl(grantKey)).toBeGreaterThan(290);
+
+    // Old token1 rejected without destroying token2
+    expect(await grantStore.consumeGrant({ userId, candidateTokenHash: hash1, nowMs })).toEqual({
+      status: 'invalid',
+    });
+
+    // 10-way concurrent consumption of token2 -> strictly 1 consumed, 9 not_found
+    const concResults = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        grantStore.consumeGrant({ userId, candidateTokenHash: hash2, nowMs }),
+      ),
+    );
+    expect(concResults.filter((r) => r.status === 'consumed')).toHaveLength(1);
+    expect(concResults.filter((r) => r.status === 'not_found')).toHaveLength(9);
+    expect(await client.exists(grantKey)).toBe(0);
+
+    // Real Redis TTL expiry on grant (1 second)
+    const expToken = generatePasswordResetToken();
+    const expHash = hashPasswordResetToken(expToken);
+    await grantStore.issueGrant({ userId, tokenHash: expHash, ttlSeconds: 1, nowMs });
+    await new Promise((resolve) => setTimeout(resolve, 1150));
+    expect(await client.exists(grantKey)).toBe(0);
+    expect(await grantStore.consumeGrant({ userId, candidateTokenHash: expHash, nowMs })).toEqual({
+      status: 'not_found',
+    });
+
+    // Stale un-evicted grant rejection via expiresAtMs
+    const staleToken = generatePasswordResetToken();
+    const staleHash = hashPasswordResetToken(staleToken);
+    await grantStore.issueGrant({ userId, tokenHash: staleHash, ttlSeconds: 300, nowMs });
+    nowMs += 301_000;
+    expect(await grantStore.consumeGrant({ userId, candidateTokenHash: staleHash, nowMs })).toEqual(
+      { status: 'expired' },
+    );
+    expect(await client.exists(grantKey)).toBe(0);
   });
 });

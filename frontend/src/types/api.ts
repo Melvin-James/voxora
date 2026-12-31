@@ -70,3 +70,17 @@ export interface LogoutResponseData {
 export interface LogoutAllResponseData {
   revokedCount: number;
 }
+
+export interface ForgotPasswordResponseData {
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}
+
+export interface VerifyPasswordResetOtpResponseData {
+  resetToken: string;
+  expiresInSeconds: number;
+}
+
+export interface ResetPasswordResponseData {
+  reset: boolean;
+}

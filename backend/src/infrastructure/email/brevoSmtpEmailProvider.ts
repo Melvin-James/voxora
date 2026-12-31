@@ -5,9 +5,14 @@ import {
   EmailProviderError,
   type EmailDeliveryResult,
   type EmailProvider,
+  type SendPasswordResetOtpEmailInput,
   type SendRegistrationOtpEmailInput,
 } from './email.types.js';
-import { renderRegistrationOtpEmailTemplate } from './otpEmailTemplate.js';
+import {
+  renderPasswordResetOtpEmailTemplate,
+  renderRegistrationOtpEmailTemplate,
+  type RenderedOtpEmail,
+} from './otpEmailTemplate.js';
 
 export interface BrevoSmtpEmailProviderOptions {
   config: EmailEnvConfig;
@@ -72,14 +77,32 @@ export class BrevoSmtpEmailProvider implements EmailProvider {
       otp: input.otp,
       expiresInMinutes: input.expiresInMinutes,
     });
+    return this.dispatchOtpEmail(input.to, rendered, 'registration');
+  }
 
+  public async sendPasswordResetOtpEmail(
+    input: SendPasswordResetOtpEmailInput,
+  ): Promise<EmailDeliveryResult> {
+    const rendered = renderPasswordResetOtpEmailTemplate({
+      displayName: input.displayName,
+      otp: input.otp,
+      expiresInMinutes: input.expiresInMinutes,
+    });
+    return this.dispatchOtpEmail(input.to, rendered, 'password_reset');
+  }
+
+  private async dispatchOtpEmail(
+    to: string,
+    rendered: RenderedOtpEmail,
+    purpose: 'registration' | 'password_reset',
+  ): Promise<EmailDeliveryResult> {
     try {
       const info = await this.transporter.sendMail({
         from: {
           name: this.config.fromName,
           address: this.config.fromAddress,
         },
-        to: input.to,
+        to,
         subject: rendered.subject,
         text: rendered.text,
         html: rendered.html,
@@ -88,9 +111,10 @@ export class BrevoSmtpEmailProvider implements EmailProvider {
       this.logger.info(
         {
           provider: 'brevo-smtp',
+          purpose,
           messageId: info.messageId,
         },
-        'Registration OTP email dispatched',
+        'OTP email dispatched',
       );
 
       return {
@@ -101,13 +125,14 @@ export class BrevoSmtpEmailProvider implements EmailProvider {
       this.logger.error(
         {
           provider: 'brevo-smtp',
+          purpose,
           smtpHost: this.config.smtpHost,
           smtpPort: this.config.smtpPort,
           errName: error instanceof Error ? error.name : 'UnknownError',
           errCode:
             error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined,
         },
-        'Failed to dispatch registration OTP email via Brevo SMTP',
+        'Failed to dispatch OTP email via Brevo SMTP',
       );
       throw new EmailProviderError('Unable to deliver verification email', error);
     }

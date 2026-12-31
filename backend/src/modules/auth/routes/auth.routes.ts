@@ -9,10 +9,14 @@ import {
   resolveNormalizedEmailKeyFromBody,
 } from '../../../infrastructure/rateLimit/rateLimitMiddleware.js';
 import {
+  forgotPasswordBodySchema,
   loginBodySchema,
   registerBodySchema,
+  resendPasswordResetOtpBodySchema,
   resendVerificationBodySchema,
+  resetPasswordBodySchema,
   verifyEmailBodySchema,
+  verifyPasswordResetOtpBodySchema,
 } from '../auth.validators.js';
 import { AuthController } from '../controllers/auth.controller.js';
 import { createAuthenticateHttpMiddleware } from '../middleware/authenticateHttp.js';
@@ -119,6 +123,58 @@ export function createAuthRouter(options: CreateAuthRouterOptions): Router {
     },
   ]);
 
+  const forgotPasswordRateLimit = createRateLimitMiddleware(rateLimiter, [
+    {
+      scope: 'auth:forgot-password:ip',
+      rule: env.rateLimit.resendOtpIp,
+      resolveKey: (req) => resolveClientIp(req),
+    },
+    {
+      scope: 'auth:forgot-password:email',
+      rule: env.rateLimit.resendOtpEmail,
+      resolveKey: (req) => resolveNormalizedEmailKeyFromBody(req),
+    },
+  ]);
+
+  const verifyPasswordResetOtpRateLimit = createRateLimitMiddleware(rateLimiter, [
+    {
+      scope: 'auth:verify-password-reset-otp:ip',
+      rule: env.rateLimit.verifyOtpIp,
+      resolveKey: (req) => resolveClientIp(req),
+    },
+    {
+      scope: 'auth:verify-password-reset-otp:email',
+      rule: env.rateLimit.verifyOtpEmail,
+      resolveKey: (req) => resolveNormalizedEmailKeyFromBody(req),
+    },
+  ]);
+
+  const resendPasswordResetOtpRateLimit = createRateLimitMiddleware(rateLimiter, [
+    {
+      scope: 'auth:resend-password-reset-otp:ip',
+      rule: env.rateLimit.resendOtpIp,
+      resolveKey: (req) => resolveClientIp(req),
+    },
+    {
+      scope: 'auth:resend-password-reset-otp:email',
+      rule: env.rateLimit.resendOtpEmail,
+      resolveKey: (req) => resolveNormalizedEmailKeyFromBody(req),
+    },
+  ]);
+
+  const resetPasswordRateLimit = createRateLimitMiddleware(rateLimiter, [
+    {
+      scope: 'auth:reset-password:ip',
+      rule: env.rateLimit.loginIp,
+      resolveKey: (req) => resolveClientIp(req),
+    },
+    {
+      scope: 'auth:reset-password:email',
+      rule: env.rateLimit.loginEmail,
+      resolveKey: (req) => resolveNormalizedEmailKeyFromBody(req),
+    },
+  ]);
+
   router.get(API_ROUTES.AUTH_CSRF, sensitiveAuthRateLimit, controller.getCsrfToken);
 
   router.post(
@@ -174,6 +230,34 @@ export function createAuthRouter(options: CreateAuthRouterOptions): Router {
     requireAuth,
     sensitiveAuthUserRateLimit,
     controller.getMe,
+  );
+
+  router.post(
+    API_ROUTES.AUTH_FORGOT_PASSWORD,
+    forgotPasswordRateLimit,
+    validateRequest({ body: forgotPasswordBodySchema }),
+    controller.forgotPassword,
+  );
+
+  router.post(
+    API_ROUTES.AUTH_VERIFY_PASSWORD_RESET_OTP,
+    verifyPasswordResetOtpRateLimit,
+    validateRequest({ body: verifyPasswordResetOtpBodySchema }),
+    controller.verifyPasswordResetOtp,
+  );
+
+  router.post(
+    API_ROUTES.AUTH_RESEND_PASSWORD_RESET_OTP,
+    resendPasswordResetOtpRateLimit,
+    validateRequest({ body: resendPasswordResetOtpBodySchema }),
+    controller.resendPasswordResetOtp,
+  );
+
+  router.post(
+    API_ROUTES.AUTH_RESET_PASSWORD,
+    resetPasswordRateLimit,
+    validateRequest({ body: resetPasswordBodySchema }),
+    controller.resetPassword,
   );
 
   return router;
