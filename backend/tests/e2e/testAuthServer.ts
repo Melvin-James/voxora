@@ -4,7 +4,12 @@ import { validateEnv } from '../../src/config/env.js';
 import { MockEmailProvider } from '../../src/infrastructure/email/mockEmailProvider.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
 import { InMemoryRateLimiter } from '../../src/infrastructure/rateLimit/inMemoryRateLimiter.js';
-import { createSocketServer } from '../../src/infrastructure/socket/socketServer.js';
+import {
+  createSocketPollRealtimePublisher,
+  createSocketServer,
+  evictUserFromRoomSockets,
+  type VoxoraSocketServer,
+} from '../../src/infrastructure/socket/socketServer.js';
 import { createAuthModule } from '../../src/modules/auth/auth.module.js';
 import {
   InMemoryRefreshSessionRepository,
@@ -17,6 +22,9 @@ import { createPollsModule } from '../../src/modules/polls/polls.module.js';
 import { InMemoryPollRepository } from '../../src/modules/polls/repositories/inMemoryPoll.repository.js';
 import { InMemoryRoomRepository } from '../../src/modules/rooms/repositories/inMemoryRoom.repository.js';
 import { createRoomsModule } from '../../src/modules/rooms/rooms.module.js';
+import { InMemoryVoteRepository } from '../../src/modules/votes/repositories/inMemoryVote.repository.js';
+import { InMemoryVoteResultsStore } from '../../src/modules/votes/stores/inMemoryVoteResults.store.js';
+import { createVotesModule } from '../../src/modules/votes/votes.module.js';
 
 /**
  * Isolated test-only server harness for Playwright E2E tests.
@@ -51,6 +59,12 @@ async function main() {
       (await userRepository.findById(ownerId))?.displayName ?? null,
   });
   const pollRepository = new InMemoryPollRepository();
+  const voteRepository = new InMemoryVoteRepository(pollRepository);
+  const voteResultsStore = new InMemoryVoteResultsStore({
+    nowMsFn: () => Date.now() + timeOffsetMs,
+  });
+  let ioRef: VoxoraSocketServer | null = null;
+  const realtimePublisher = createSocketPollRealtimePublisher(() => ioRef);
 
   const authModule = createAuthModule({
     env,
@@ -73,6 +87,24 @@ async function main() {
     rateLimiter,
     roomRepository,
     nowFn,
+    onMemberLeftRoom: async (roomId, userId) => {
+      if (ioRef) {
+        await evictUserFromRoomSockets(ioRef, roomId, userId);
+      }
+    },
+  });
+
+  const votesModule = createVotesModule({
+    env,
+    logger,
+    redisClient: null,
+    tokenService: authModule.tokenService,
+    rateLimiter,
+    roomMembershipReader: roomRepository,
+    voteRepository,
+    voteResultsStore,
+    realtimePublisher,
+    nowFn,
   });
 
   const pollsModule = createPollsModule({
@@ -83,6 +115,8 @@ async function main() {
     roomMembershipReader: roomRepository,
     pollRepository,
     nowFn,
+    onPollPublished: (poll) => votesModule.voteService.handlePollPublished(poll),
+    onPollClosed: (poll) => votesModule.voteService.handlePollClosed(poll),
   });
 
   const app = createApp({
@@ -93,6 +127,7 @@ async function main() {
     authRouter: authModule.authRouter,
     roomsRouter: roomsModule.roomsRouter,
     pollsRouter: pollsModule.pollsRouter,
+    votesRouter: votesModule.votesRouter,
     configureExtraRoutes: (expressApp) => {
       expressApp.get('/__test/health', (_req, res) => {
         res.status(200).json({ ok: true });
@@ -108,6 +143,8 @@ async function main() {
         rateLimiter.clear();
         roomRepository.clear();
         pollRepository.clear();
+        voteRepository.clear();
+        voteResultsStore.clear();
         timeOffsetMs = 0;
         res.status(200).json({ reset: true });
       });
@@ -138,7 +175,9 @@ async function main() {
     logger,
     tokenService: authModule.tokenService,
     socketRateLimiter: authModule.socketRateLimiter,
+    roomMembershipReader: roomRepository,
   });
+  ioRef = io;
 
   await new Promise<void>((resolve) => {
     httpServer.listen(env.port, () => resolve());

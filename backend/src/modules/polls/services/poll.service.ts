@@ -14,7 +14,7 @@ import {
   type ListRoomPollsResponseDto,
   type PollResponseDto,
 } from '../polls.dtos.js';
-import type { PollRepository } from '../polls.types.js';
+import type { PollEntity, PollRepository } from '../polls.types.js';
 import type {
   CreatePollRequestDto,
   EditPollRequestDto,
@@ -26,6 +26,8 @@ export interface PollServiceDeps {
   roomMembershipReader: RoomMembershipReader;
   logger: AppLogger;
   nowFn?: () => Date;
+  onPollPublished?: (poll: PollEntity) => Promise<void> | void;
+  onPollClosed?: (poll: PollEntity) => Promise<void> | void;
 }
 
 export class PollService {
@@ -33,12 +35,16 @@ export class PollService {
   private readonly roomMembershipReader: RoomMembershipReader;
   private readonly logger: AppLogger;
   private readonly nowFn: () => Date;
+  private readonly onPollPublished?: (poll: PollEntity) => Promise<void> | void;
+  private readonly onPollClosed?: (poll: PollEntity) => Promise<void> | void;
 
   constructor(deps: PollServiceDeps) {
     this.pollRepository = deps.pollRepository;
     this.roomMembershipReader = deps.roomMembershipReader;
     this.logger = deps.logger;
     this.nowFn = deps.nowFn ?? (() => new Date());
+    this.onPollPublished = deps.onPollPublished;
+    this.onPollClosed = deps.onPollClosed;
   }
 
   private async requireRoomRole(roomId: string, userId: string): Promise<RoomRole> {
@@ -192,9 +198,24 @@ export class PollService {
         );
       case 'updated':
         this.logger.info(
-          { userId: user.userId, roomId, pollId: outcome.poll.id },
+          {
+            userId: user.userId,
+            roomId,
+            pollId: outcome.poll.id,
+            eventSequence: outcome.poll.eventSequence,
+          },
           'Poll published',
         );
+        if (this.onPollPublished) {
+          try {
+            await this.onPollPublished(outcome.poll);
+          } catch (error) {
+            this.logger.warn(
+              { roomId, pollId: outcome.poll.id, err: error },
+              'Post-publish hook failed safely',
+            );
+          }
+        }
         return toPollResponseDto(outcome.poll);
     }
   }
@@ -220,7 +241,25 @@ export class PollService {
           { currentStatus: outcome.currentStatus },
         );
       case 'updated':
-        this.logger.info({ userId: user.userId, roomId, pollId: outcome.poll.id }, 'Poll closed');
+        this.logger.info(
+          {
+            userId: user.userId,
+            roomId,
+            pollId: outcome.poll.id,
+            eventSequence: outcome.poll.eventSequence,
+          },
+          'Poll closed',
+        );
+        if (this.onPollClosed) {
+          try {
+            await this.onPollClosed(outcome.poll);
+          } catch (error) {
+            this.logger.warn(
+              { roomId, pollId: outcome.poll.id, err: error },
+              'Post-close hook failed safely',
+            );
+          }
+        }
         return toPollResponseDto(outcome.poll);
     }
   }

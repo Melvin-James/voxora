@@ -19,6 +19,7 @@ export interface PollEntity {
   question: string;
   options: PollOptionEntity[];
   status: PollStatus;
+  eventSequence: number;
   publishedAt: Date | null;
   closedAt: Date | null;
   createdAt: Date;

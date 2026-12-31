@@ -63,3 +63,9 @@ export const pollFormSchema = z
 
 export type PollOptionInputValue = z.infer<typeof pollOptionInputSchema>;
 export type PollFormValues = z.infer<typeof pollFormSchema>;
+
+export const castVoteFormSchema = z.object({
+  optionId: z.string().trim().min(1, 'Select an option before submitting your vote'),
+});
+
+export type CastVoteFormValues = z.infer<typeof castVoteFormSchema>;

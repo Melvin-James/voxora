@@ -25,15 +25,16 @@ Layout under `backend/src/`:
   - `logger/` — Pino structured logger redacting credentials, cookies, tokens, OTPs, and SMTP secrets.
   - `email/` — `EmailProvider` contract, HTML/plain-text Voxora OTP template, `BrevoSmtpEmailProvider`, and `MockEmailProvider`.
   - `rateLimit/` — Atomic Lua `RedisRateLimiter` (`node-redis`), bounded `InMemoryRateLimiter` (non-prod unconfigured Redis only), Express `createRateLimitMiddleware` (IP + normalized email + user buckets with `Retry-After`), and `SocketRateLimiter` (handshake IP, per-user, per-socket).
-  - `queue/` — BullMQ `node-redis` integration.
-  - `socket/` — Authenticated Socket.IO server (`createSocketServer`) enforcing origin checks, shared `TokenService` JWT + Redis revocation + authoritative `authVersion` verification, and event rate limits.
+  - `queue/` — BullMQ `node-redis` connection factory, worker lifecycle registry (`createBullMQWorker`, `closeBullMQWorkers`), and `vote-reconciliation` recovery jobs.
+  - `socket/` — Authenticated Socket.IO server (`createSocketServer`) enforcing origin checks, shared `TokenService` JWT + Redis revocation + authoritative `authVersion` verification, event rate limits, membership-checked `room:join`/`room:leave`, visibility-filtered `poll:results:updated` broadcasts, and multi-tab `user:{userId}` room eviction.
 - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler (`Retry-After` on `429`).
 - `modules/health/` — Liveness and readiness probes.
 - `modules/auth/` — Complete authentication, purpose-isolated Redis Lua email OTP storage (`OtpStore` / `RedisOtpStore`), single-use Redis password-reset grant (`PasswordResetGrantStore`), persistent per-user `authVersion` credential validation, refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose user/session repositories.
 - `modules/rooms/` — Room creation, CSPRNG `VX-XXXXXX` code generation and normalization, MongoDB transactional membership creation/join/leave ([ADR 0013](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)), owner leave restrictions, non-N+1 `$lookup` My Rooms aggregation, and Redis create/join rate limiting.
-- `modules/polls/` — Poll lifecycle management (`draft -> active -> closed`), atomic single-document conditional lifecycle updates (`findOneAndUpdate` guarded by `roomId`, `status`, and retained `options._id`), stable `ObjectId` option preservation across draft edits, owner-only management vs member read access via `RoomMembershipReader`, newest-first cursor pagination, and batched creator display name projection.
+- `modules/polls/` — Poll lifecycle management (`draft -> active -> closed`), monotonic `eventSequence` tracking (`publish -> 1`, transactional `close +1`), conditional updates guarded by `roomId`/`status`/`options._id`, stable `ObjectId` option preservation across draft edits, owner-only management vs member read access via `RoomMembershipReader`, newest-first cursor pagination, and batched creator display name projection.
+- `modules/votes/` — Single-choice voting module implementing MongoDB-first transactional vote acceptance (`Poll.eventSequence` `$inc` + `Vote` unique `(pollId, userId)` insert), Redis contiguous-watermark Lua projection (`voxora:poll:{pollId}:results`), single-flight MongoDB snapshot rebuilds & authoritative fallback, backend-enforced result visibility DTOs, BullMQ `vote-reconciliation` dispatching/workers, and vote/results rate limiting ([ADR 0009](./ADR/0009-vote-acknowledgement-and-durability-strategy.md)).
 
-Domain feature modules (`votes`, `chat`, `notifications`) remain pending future feature branches.
+Domain feature modules (`chat`, `notifications`) remain pending future feature branches.
 
 ## Frontend Architecture
 
@@ -43,7 +44,7 @@ Layout under `frontend/src/`:
 - `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `OtpCodeInput`, `RoomCodeInput`, `RouteFallback`, `FormField`, `PageHeader`, `EmptyState`, `ConfirmDialog`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
 - `features/auth/` — `authSlice` (strictly in-memory `accessToken`, `csrfToken`, and transient `pendingVerification`), `authApi` (RTK Query endpoints + session restore), `authSchemas` (Zod schemas matching backend policy), `apiError` field-mapping helpers, and route guards.
 - `features/rooms/` — `roomsApi` (RTK Query endpoints with cache seeding and optimistic list updates), `roomSchemas` (Zod validation + code normalization), `CreateRoomDialog`, `JoinRoomDialog`, `RoomForm`, `RoomList`, `RoomCard`, and clipboard helpers.
-- `features/polls/` — `pollsApi` (RTK Query endpoints reusing `'Polls'` tags with serialized cursor-merge pagination and direct cache synchronization), `pollSchemas` (Zod + duplicate option validation matching backend limits), `RoomPollsSection`, `PollList`, `PollCard`, `PollForm`, `CreatePollDialog`, `EditPollDialog`, `PollOptionField`, and `PollStatusBadge`.
+- `features/polls/` — `pollsApi` (RTK Query endpoints reusing `'Polls'` tags with serialized cursor-merge pagination, direct cache updates on poll mutations/votes, and `getPollResults` query), `useRoomPollSocket` (Socket.IO `room:join`/`room:leave`, `poll:results:updated` monotonic version handling & reconnect recovery), `pollSchemas` (Zod poll + `castVoteFormSchema` validation), `RoomPollsSection`, `PollList`, `PollCard`, `PollVotingPanel`, `PollOptionSelector`, `PollResults`, `PollResultBar`, `PollForm`, `CreatePollDialog`, `EditPollDialog`, `PollOptionField`, and `PollStatusBadge`.
 - `services/api/baseApi.ts` — Centralized `fetchBaseQuery` (`credentials: 'include'`, Bearer + CSRF header injection, and `WeakMap`-scoped async refresh mutex on eligible `401` responses).
 - `services/socket/` & `hooks/useAuthenticatedSocket.ts` — Lazy `autoConnect: false` Socket.IO client connecting only when authenticated and disconnecting cleanly on logout.
 - `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `ForgotPasswordPage`, `DashboardPage`, `RoomsPage`, `JoinRoomPage`, `RoomDetailPage`, and `NotFoundPage`.
@@ -61,6 +62,7 @@ Layout under `frontend/src/`:
 - [Socket.IO Events](./SOCKET_EVENTS.md)
 - [Authentication Implementation Report](./reports/AUTH_IMPLEMENTATION_REPORT.md)
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
+- [ADR 0009 — Vote Acknowledgement & Durability Strategy](./ADR/0009-vote-acknowledgement-and-durability-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
 - [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)

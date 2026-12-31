@@ -271,9 +271,37 @@ All Poll Management endpoints require an authenticated, verified, active user (`
 - **Response (`200 OK`, `PollResponseDto`):** Updated closed poll DTO (`closedAt` set).
 - **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `404 POLL_NOT_FOUND`, `409 POLL_INVALID_TRANSITION`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
 
+## Single-Choice Voting & Results Endpoints (`/api/v1/rooms/:roomId/polls/:pollId`)
+
+All voting and results endpoints require an authenticated, verified, active Bearer user (`Authorization: Bearer <token>`) and enforce server-side room membership (`RoomMembershipReader.findMembershipRole`). Results responses enforce the visibility policy server-side:
+
+- **`draft` polls / active non-owner non-voters:** `canViewResults: false`, `hasVoted: false`, `selectedOptionId: null`, `resultVersion: null`, `totalVotes: null`, and every option returns `votes: null, percentage: null`.
+- **Active room owners (even before voting) & active voters / closed poll members:** `canViewResults: true` with `resultVersion`, `totalVotes`, and per-option integer `votes` + rounded tenths `percentage`.
+
+### `POST /api/v1/rooms/:roomId/polls/:pollId/votes`
+
+- **Purpose:** Casts a single immutable vote inside a MongoDB ACID transaction (`Poll` active check + `$inc: { eventSequence: 1 }` + `Vote` creation), then updates the Redis results hash via contiguous-sequence Lua (falling back transparently to a single-flight MongoDB snapshot if Redis is stale or unavailable) and broadcasts `poll:results:updated` to entitled sockets.
+- **Auth / Rate Limit:** Any room `owner` or `member`; Redis scopes `rl:votes:submit:ip:*` (`120 / 15m` default) and `rl:votes:submit:user:*` (`60 / 15m` default).
+- **Route Params (`RoomPollItemParamsDto`):** `{ roomId, pollId }` (24-hex ObjectIds)
+- **Request Body (`CastVoteRequestDto`, strict):** `{ optionId }` (24-hex ObjectId belonging to an option of `pollId`)
+- **Response (`201 Created`, `CastVoteResponseDto`):** `{ vote: { id, pollId, roomId, optionId, createdAt }, results: PollResultsResponseDto }`
+- **Error Statuses:** `400 VALIDATION_ERROR` (malformed IDs or `optionId` not in poll), `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `404 POLL_NOT_FOUND`, `409 POLL_NOT_ACTIVE` (`draft`) / `POLL_CLOSED` (`closed`) / `VOTE_ALREADY_CAST` (duplicate vote), `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `GET /api/v1/rooms/:roomId/polls/:pollId/results`
+
+- **Purpose:** Retrieves poll results (plus the caller's `hasVoted` / `selectedOptionId`) formatted according to the caller's visibility entitlement. Reads the Redis contiguous projection first and verifies completeness / rebuilds authoritatively from MongoDB when missing or behind `poll.eventSequence` (without caching `'draft'` polls in Redis).
+- **Auth / Rate Limit:** Any room `owner` or `member`; Redis scope `rl:polls:results:read:ip:*` (`300 / 15m` default).
+- **Route Params (`RoomPollItemParamsDto`):** `{ roomId, pollId }` (24-hex ObjectIds)
+- **Response (`200 OK`, `PollResultsResponseDto`):** `{ pollId, roomId, status, canViewResults, hasVoted, selectedOptionId, resultVersion, totalVotes, options: [{ optionId, text, votes, percentage }], updatedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `404 POLL_NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+## OpenAPI Specification Status (Documentation Gap)
+
+An OpenAPI (`.yaml` / `.json`) machine-readable schema file does **not** currently exist in this repository (`docs/PROJECT_SPECIFICATION.md` Section 12). This Markdown reference and backend Zod DTO contracts remain the authoritative API specification until OpenAPI generation is added in a dedicated documentation task.
+
 ## Pending Feature Endpoint Documentation
 
-Endpoints for voting, live poll vote tallies, and chat history remain pending their respective feature branches.
+Endpoints for room chat history remain pending their feature branch.
 
 ## Related Documentation
 

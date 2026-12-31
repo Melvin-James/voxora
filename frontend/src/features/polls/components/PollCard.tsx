@@ -6,6 +6,7 @@ import { useClosePollMutation, usePublishPollMutation } from '@/features/polls/p
 import { notifyError, notifySuccess, TOAST_IDS } from '@/lib/toast';
 import type { Poll } from '@/types/api';
 import { PollStatusBadge } from './PollStatusBadge';
+import { PollVotingPanel } from './PollVotingPanel';
 
 export interface PollCardProps {
   roomId: string;
@@ -106,19 +107,23 @@ export function PollCard({ roomId, poll, isOwner, onEditDraft }: PollCardProps) 
         ) : null}
       </div>
 
-      <ol className="mt-4 space-y-2" aria-label="Poll options">
-        {poll.options.map((option, index) => (
-          <li
-            key={option.id}
-            className="flex items-center gap-3 rounded-control border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink"
-          >
-            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-xs font-medium text-ink-muted">
-              {index + 1}
-            </span>
-            <span>{option.text}</span>
-          </li>
-        ))}
-      </ol>
+      {poll.status === 'draft' ? (
+        <ol className="mt-4 space-y-2" aria-label="Poll options">
+          {poll.options.map((option, index) => (
+            <li
+              key={option.id}
+              className="flex items-center gap-3 rounded-control border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink"
+            >
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-xs font-medium text-ink-muted">
+                {index + 1}
+              </span>
+              <span>{option.text}</span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <PollVotingPanel roomId={roomId} poll={poll} isOwner={isOwner} />
+      )}
 
       <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-1 border-t border-line pt-3 text-xs text-ink-muted">
         <div className="flex items-center gap-1.5">

@@ -16,6 +16,7 @@ export interface CreateRoomsModuleOptions {
   roomRepository?: RoomRepository;
   generateCodeFn?: () => string;
   nowFn?: () => Date;
+  onMemberLeftRoom?: (roomId: string, userId: string) => Promise<void> | void;
 }
 
 export interface RoomsModule {
@@ -32,6 +33,7 @@ export function createRoomsModule(options: CreateRoomsModuleOptions): RoomsModul
     logger: options.logger,
     ...(options.generateCodeFn ? { generateCodeFn: options.generateCodeFn } : {}),
     ...(options.nowFn ? { nowFn: options.nowFn } : {}),
+    ...(options.onMemberLeftRoom ? { onMemberLeftRoom: options.onMemberLeftRoom } : {}),
   });
 
   const roomsRouter = createRoomsRouter({

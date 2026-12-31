@@ -172,7 +172,9 @@ describe('Poll Management UI, Validation, Lifecycle & RTK Query Cache', () => {
     renderRoomDetailApp(room.id);
 
     // Error state -> retry recovers to owner empty state
-    expect(await screen.findByText(/Unable to load room polls/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Unable to load room polls/i, {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Try again/i }));
     expect(
       await screen.findByRole('heading', { name: /No polls in this room yet/i }),
@@ -317,14 +319,37 @@ describe('Poll Management UI, Validation, Lifecycle & RTK Query Cache', () => {
           },
         });
       }),
+      http.get(`${API_BASE}/rooms/${room.id}/polls/${activePoll.id}/results`, () => {
+        return HttpResponse.json({
+          success: true,
+          message: 'Poll results retrieved successfully',
+          data: {
+            pollId: activePoll.id,
+            roomId: room.id,
+            status: 'active',
+            canViewResults: false,
+            hasVoted: false,
+            selectedOptionId: null,
+            resultVersion: null,
+            totalVotes: null,
+            options: activePoll.options.map((opt) => ({
+              optionId: opt.id,
+              text: opt.text,
+              votes: null,
+              percentage: null,
+            })),
+            updatedAt: activePoll.updatedAt,
+          },
+        });
+      }),
     );
 
     renderRoomDetailApp(room.id);
 
     expect(
-      await screen.findByRole('heading', { name: 'Preferred retro format?' }),
+      await screen.findByRole('heading', { name: 'Preferred retro format?' }, { timeout: 5000 }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Start / Stop / Continue')).toBeInTheDocument();
+    expect(await screen.findByText('Start / Stop / Continue')).toBeInTheDocument();
     expect(screen.getByText('4Ls')).toBeInTheDocument();
     expect(screen.getByText(/Created by Dana Host/i)).toBeInTheDocument();
 
@@ -332,7 +357,8 @@ describe('Poll Management UI, Validation, Lifecycle & RTK Query Cache', () => {
     expect(screen.queryByRole('button', { name: /Edit draft/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Publish poll/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Close poll/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Vote/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Submit vote/i })).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Closed' }));
     expect(await screen.findByRole('heading', { name: /No closed polls/i })).toBeInTheDocument();

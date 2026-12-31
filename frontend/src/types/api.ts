@@ -158,3 +158,36 @@ export interface ListRoomPollsResponseData {
   polls: Poll[];
   pagination: PollPagination;
 }
+
+export interface VoteRecord {
+  id: string;
+  pollId: string;
+  roomId: string;
+  optionId: string;
+  createdAt: string;
+}
+
+export interface PollOptionResult {
+  optionId: string;
+  text: string;
+  votes: number | null;
+  percentage: number | null;
+}
+
+export interface PollResultsData {
+  pollId: string;
+  roomId: string;
+  status: PollStatus;
+  canViewResults: boolean;
+  hasVoted: boolean;
+  selectedOptionId: string | null;
+  resultVersion: number | null;
+  totalVotes: number | null;
+  options: PollOptionResult[];
+  updatedAt: string;
+}
+
+export interface CastVoteResponseData {
+  vote: VoteRecord;
+  results: PollResultsData;
+}
