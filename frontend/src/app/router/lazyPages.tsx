@@ -21,6 +21,10 @@ const LoginPage = lazy(() =>
   import('@/pages/LoginPage').then((module) => ({ default: module.LoginPage })),
 );
 
+const ForgotPasswordPage = lazy(() =>
+  import('@/pages/ForgotPasswordPage').then((module) => ({ default: module.ForgotPasswordPage })),
+);
+
 const DashboardPage = lazy(() =>
   import('@/pages/DashboardPage').then((module) => ({ default: module.DashboardPage })),
 );
@@ -61,6 +65,14 @@ export function LazyLoginPage() {
   return (
     <Suspense fallback={<RouteFallback />}>
       <LoginPage />
+    </Suspense>
+  );
+}
+
+export function LazyForgotPasswordPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <ForgotPasswordPage />
     </Suspense>
   );
 }

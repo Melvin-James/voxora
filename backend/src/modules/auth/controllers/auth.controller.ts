@@ -7,18 +7,25 @@ import { AUTH_COOKIE_NAMES, clearAuthCookies, setAuthCookies } from '../auth.coo
 import type {
   AuthSessionResponseDto,
   CsrfTokenResponseDto,
+  ForgotPasswordResponseDto,
   LogoutAllResponseDto,
   LogoutResponseDto,
   MeResponseDto,
   RegisterResponseDto,
   ResendVerificationResponseDto,
+  ResetPasswordResponseDto,
+  VerifyPasswordResetOtpResponseDto,
 } from '../auth.dtos.js';
 import type { AuthRequestMetadata } from '../auth.types.js';
 import type {
+  ForgotPasswordRequestDto,
   LoginRequestDto,
   RegisterRequestDto,
+  ResendPasswordResetOtpRequestDto,
   ResendVerificationRequestDto,
+  ResetPasswordRequestDto,
   VerifyEmailRequestDto,
+  VerifyPasswordResetOtpRequestDto,
 } from '../auth.validators.js';
 import {
   getAuthenticatedUser,
@@ -193,6 +200,51 @@ export class AuthController {
     sendSuccess(res, {
       statusCode: HTTP_STATUS.OK,
       message: 'Authenticated user retrieved successfully',
+      data,
+    });
+  };
+
+  public readonly forgotPassword = async (_req: Request, res: Response): Promise<void> => {
+    const { body } = getValidatedRequest<ForgotPasswordRequestDto>(res);
+    const data: ForgotPasswordResponseDto = await this.authService.requestPasswordReset(body);
+
+    sendSuccess(res, {
+      statusCode: HTTP_STATUS.ACCEPTED,
+      message: 'If an account exists for this email, password reset instructions will be sent.',
+      data,
+    });
+  };
+
+  public readonly verifyPasswordResetOtp = async (_req: Request, res: Response): Promise<void> => {
+    const { body } = getValidatedRequest<VerifyPasswordResetOtpRequestDto>(res);
+    const data: VerifyPasswordResetOtpResponseDto =
+      await this.authService.verifyPasswordResetOtp(body);
+
+    sendSuccess(res, {
+      statusCode: HTTP_STATUS.OK,
+      message: 'Verification successful.',
+      data,
+    });
+  };
+
+  public readonly resendPasswordResetOtp = async (_req: Request, res: Response): Promise<void> => {
+    const { body } = getValidatedRequest<ResendPasswordResetOtpRequestDto>(res);
+    const data: ForgotPasswordResponseDto = await this.authService.resendPasswordResetOtp(body);
+
+    sendSuccess(res, {
+      statusCode: HTTP_STATUS.ACCEPTED,
+      message: 'If an account exists for this email, password reset instructions will be sent.',
+      data,
+    });
+  };
+
+  public readonly resetPassword = async (_req: Request, res: Response): Promise<void> => {
+    const { body } = getValidatedRequest<ResetPasswordRequestDto>(res);
+    const data: ResetPasswordResponseDto = await this.authService.resetPassword(body);
+
+    sendSuccess(res, {
+      statusCode: HTTP_STATUS.OK,
+      message: 'Password reset successful. Please sign in with your new password.',
       data,
     });
   };

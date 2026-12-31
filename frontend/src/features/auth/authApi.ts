@@ -9,11 +9,14 @@ import type {
   ApiSuccessResponse,
   AuthSessionResponseData,
   CsrfTokenResponseData,
+  ForgotPasswordResponseData,
   LogoutAllResponseData,
   LogoutResponseData,
   MeResponseData,
   RegisterResponseData,
   ResendVerificationResponseData,
+  ResetPasswordResponseData,
+  VerifyPasswordResetOtpResponseData,
 } from '@/types/api';
 
 export interface RegisterMutationBody {
@@ -35,6 +38,26 @@ export interface ResendVerificationMutationBody {
 export interface LoginMutationBody {
   email: string;
   password: string;
+}
+
+export interface ForgotPasswordMutationBody {
+  email: string;
+}
+
+export interface VerifyPasswordResetOtpMutationBody {
+  email: string;
+  otp: string;
+}
+
+export interface ResendPasswordResetOtpMutationBody {
+  email: string;
+}
+
+export interface ResetPasswordMutationBody {
+  email: string;
+  resetToken: string;
+  password: string;
+  confirmPassword: string;
 }
 
 export const authApi = baseApi.injectEndpoints({
@@ -194,6 +217,50 @@ export const authApi = baseApi.injectEndpoints({
         return { data: result.data as ApiSuccessResponse<LogoutAllResponseData> };
       },
     }),
+
+    forgotPassword: builder.mutation<
+      ApiSuccessResponse<ForgotPasswordResponseData>,
+      ForgotPasswordMutationBody
+    >({
+      query: (body) => ({
+        url: '/auth/forgot-password',
+        method: 'POST',
+        body,
+      }),
+    }),
+
+    verifyPasswordResetOtp: builder.mutation<
+      ApiSuccessResponse<VerifyPasswordResetOtpResponseData>,
+      VerifyPasswordResetOtpMutationBody
+    >({
+      query: (body) => ({
+        url: '/auth/verify-password-reset-otp',
+        method: 'POST',
+        body,
+      }),
+    }),
+
+    resendPasswordResetOtp: builder.mutation<
+      ApiSuccessResponse<ForgotPasswordResponseData>,
+      ResendPasswordResetOtpMutationBody
+    >({
+      query: (body) => ({
+        url: '/auth/resend-password-reset-otp',
+        method: 'POST',
+        body,
+      }),
+    }),
+
+    resetPassword: builder.mutation<
+      ApiSuccessResponse<ResetPasswordResponseData>,
+      ResetPasswordMutationBody
+    >({
+      query: (body) => ({
+        url: '/auth/reset-password',
+        method: 'POST',
+        body,
+      }),
+    }),
   }),
 });
 
@@ -206,4 +273,8 @@ export const {
   useGetMeQuery,
   useLogoutMutation,
   useLogoutAllMutation,
+  useForgotPasswordMutation,
+  useVerifyPasswordResetOtpMutation,
+  useResendPasswordResetOtpMutation,
+  useResetPasswordMutation,
 } = authApi;

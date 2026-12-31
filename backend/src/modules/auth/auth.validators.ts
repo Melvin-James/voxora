@@ -53,14 +53,16 @@ export const otpCodeSchema = z
   .trim()
   .regex(/^\d{6}$/, 'Verification code must be a 6-digit number');
 
+const confirmPasswordSchema = z
+  .string({ error: 'Password confirmation is required' })
+  .min(1, 'Please confirm your password');
+
 export const registerBodySchema = z
   .strictObject({
     displayName: displayNameSchema,
     email: emailSchema,
     password: passwordPolicySchema,
-    confirmPassword: z
-      .string({ error: 'Password confirmation is required' })
-      .min(1, 'Please confirm your password'),
+    confirmPassword: confirmPasswordSchema,
   })
   .refine((data) => data.password === data.confirmPassword, {
     path: ['confirmPassword'],
@@ -87,7 +89,40 @@ export const loginBodySchema = z.strictObject({
     ),
 });
 
+export const forgotPasswordBodySchema = z.strictObject({
+  email: emailSchema,
+});
+
+export const verifyPasswordResetOtpBodySchema = z.strictObject({
+  email: emailSchema,
+  otp: otpCodeSchema,
+});
+
+export const resendPasswordResetOtpBodySchema = z.strictObject({
+  email: emailSchema,
+});
+
+export const resetPasswordBodySchema = z
+  .strictObject({
+    email: emailSchema,
+    resetToken: z
+      .string({ error: 'Reset token is required' })
+      .trim()
+      .min(1, 'Reset token is required')
+      .max(512, 'Reset token is invalid'),
+    password: passwordPolicySchema,
+    confirmPassword: confirmPasswordSchema,
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'Passwords do not match',
+  });
+
 export type RegisterRequestDto = z.infer<typeof registerBodySchema>;
 export type VerifyEmailRequestDto = z.infer<typeof verifyEmailBodySchema>;
 export type ResendVerificationRequestDto = z.infer<typeof resendVerificationBodySchema>;
 export type LoginRequestDto = z.infer<typeof loginBodySchema>;
+export type ForgotPasswordRequestDto = z.infer<typeof forgotPasswordBodySchema>;
+export type VerifyPasswordResetOtpRequestDto = z.infer<typeof verifyPasswordResetOtpBodySchema>;
+export type ResendPasswordResetOtpRequestDto = z.infer<typeof resendPasswordResetOtpBodySchema>;
+export type ResetPasswordRequestDto = z.infer<typeof resetPasswordBodySchema>;

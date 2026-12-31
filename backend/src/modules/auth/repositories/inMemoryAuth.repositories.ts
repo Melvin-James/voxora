@@ -11,6 +11,27 @@ import type {
   UserRepository,
 } from '../auth.types.js';
 
+function normalizeAuthVersion(value: unknown): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  return 0;
+}
+
+function cloneUser(user: UserEntity): UserEntity {
+  return {
+    ...user,
+    authVersion: normalizeAuthVersion(user.authVersion),
+  };
+}
+
+function cloneSession(session: RefreshSessionEntity): RefreshSessionEntity {
+  return {
+    ...session,
+    authVersion: normalizeAuthVersion(session.authVersion),
+  };
+}
+
 export class InMemoryUserRepository implements UserRepository {
   private readonly users = new Map<string, UserEntity>();
 
@@ -18,10 +39,14 @@ export class InMemoryUserRepository implements UserRepository {
     this.users.clear();
   }
 
+  public seedLegacyUserWithoutAuthVersion(user: Omit<UserEntity, 'authVersion'>): void {
+    this.users.set(user.id, user as UserEntity);
+  }
+
   public async findByNormalizedEmail(normalizedEmail: string): Promise<UserEntity | null> {
     for (const user of this.users.values()) {
       if (user.normalizedEmail === normalizedEmail) {
-        return { ...user };
+        return cloneUser(user);
       }
     }
     return null;
@@ -29,7 +54,15 @@ export class InMemoryUserRepository implements UserRepository {
 
   public async findById(userId: string): Promise<UserEntity | null> {
     const user = this.users.get(userId);
-    return user ? { ...user } : null;
+    return user ? cloneUser(user) : null;
+  }
+
+  public async getAuthoritativeAuthVersion(userId: string): Promise<number | null> {
+    const user = this.users.get(userId);
+    if (!user || !user.emailVerified || user.status !== 'active') {
+      return null;
+    }
+    return normalizeAuthVersion(user.authVersion);
   }
 
   public async createPendingUser(input: CreatePendingUserInput): Promise<UserEntity> {
@@ -51,11 +84,12 @@ export class InMemoryUserRepository implements UserRepository {
       emailVerified: false,
       emailVerifiedAt: null,
       status: 'pending_verification',
+      authVersion: 0,
       createdAt: now,
       updatedAt: now,
     };
     this.users.set(user.id, user);
-    return { ...user };
+    return cloneUser(user);
   }
 
   public async updatePendingUser(input: UpdatePendingUserInput): Promise<UserEntity | null> {
@@ -69,10 +103,11 @@ export class InMemoryUserRepository implements UserRepository {
       email: input.email,
       displayName: input.displayName,
       passwordHash: input.passwordHash,
+      authVersion: normalizeAuthVersion(user.authVersion),
       updatedAt: new Date(),
     };
     this.users.set(updated.id, updated);
-    return { ...updated };
+    return cloneUser(updated);
   }
 
   public async markEmailVerified(userId: string, verifiedAt: Date): Promise<UserEntity | null> {
@@ -86,10 +121,30 @@ export class InMemoryUserRepository implements UserRepository {
       emailVerified: true,
       emailVerifiedAt: verifiedAt,
       status: 'active',
+      authVersion: normalizeAuthVersion(user.authVersion),
       updatedAt: new Date(),
     };
     this.users.set(updated.id, updated);
-    return { ...updated };
+    return cloneUser(updated);
+  }
+
+  public async updatePasswordHash(
+    userId: string,
+    passwordHash: string,
+  ): Promise<UserEntity | null> {
+    const user = this.users.get(userId);
+    if (!user || !user.emailVerified || user.status !== 'active') {
+      return null;
+    }
+
+    const updated: UserEntity = {
+      ...user,
+      passwordHash,
+      authVersion: normalizeAuthVersion(user.authVersion) + 1,
+      updatedAt: new Date(),
+    };
+    this.users.set(updated.id, updated);
+    return cloneUser(updated);
   }
 
   public async deletePendingUserById(userId: string): Promise<boolean> {
@@ -119,6 +174,7 @@ export class InMemoryRefreshSessionRepository implements RefreshSessionRepositor
       userId: input.userId,
       familyId: input.familyId,
       tokenHash: input.tokenHash,
+      authVersion: normalizeAuthVersion(input.authVersion),
       expiresAt: input.expiresAt,
       lastUsedAt: now,
       revokedAt: null,
@@ -130,13 +186,13 @@ export class InMemoryRefreshSessionRepository implements RefreshSessionRepositor
       updatedAt: now,
     };
     this.sessions.set(session.id, session);
-    return { ...session };
+    return cloneSession(session);
   }
 
   public async findByTokenHash(tokenHash: string): Promise<RefreshSessionEntity | null> {
     for (const session of this.sessions.values()) {
       if (session.tokenHash === tokenHash) {
-        return { ...session };
+        return cloneSession(session);
       }
     }
     return null;

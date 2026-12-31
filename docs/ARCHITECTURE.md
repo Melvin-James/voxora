@@ -11,7 +11,7 @@ Voxora is structured as a TypeScript full-stack web application with explicit cl
 - **Frontend (`frontend/`):** React 19 + TypeScript SPA built with Vite 8, styled with **Tailwind CSS** ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and **Radix UI** primitives ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)), validated with **React Hook Form + Zod**, notified via a single global top-center **React Hot Toast** `<Toaster />`, managed via **Redux Toolkit & RTK Query**, and planned for deployment on **Vercel**.
 - **Backend (`backend/`):** Node.js + Express 5 + Socket.IO modular monolith server, planned for deployment on **Render**.
 - **Primary Durable Database:** **MongoDB Atlas** accessed through **Mongoose** ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
-- **Redis & Background Jobs:** Managed Upstash Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) for centralized rate limiting, immediate JWT revocation, and temporary email OTP challenges ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)), plus **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
+- **Redis & Background Jobs:** Managed Upstash Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) for centralized rate limiting, immediate JWT revocation, temporary email OTP challenges ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)), and single-use password-reset grants ([ADR 0012](./ADR/0012-password-reset-otp-and-grant-strategy.md)), plus **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
 - **Transactional Email:** **Nodemailer** over **Brevo SMTP relay** (`smtp-relay.brevo.com:587`, STARTTLS) isolated behind the `EmailProvider` abstraction ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
 
 ## Modular Monolith Backend Architecture
@@ -26,10 +26,10 @@ Layout under `backend/src/`:
   - `email/` — `EmailProvider` contract, HTML/plain-text Voxora OTP template, `BrevoSmtpEmailProvider`, and `MockEmailProvider`.
   - `rateLimit/` — Atomic Lua `RedisRateLimiter` (`node-redis`), bounded `InMemoryRateLimiter` (non-prod unconfigured Redis only), Express `createRateLimitMiddleware` (IP + normalized email + user buckets with `Retry-After`), and `SocketRateLimiter` (handshake IP, per-user, per-socket).
   - `queue/` — BullMQ `node-redis` integration.
-  - `socket/` — Authenticated Socket.IO server (`createSocketServer`) enforcing origin checks, shared `TokenService` JWT + Redis revocation verification, and event rate limits.
+  - `socket/` — Authenticated Socket.IO server (`createSocketServer`) enforcing origin checks, shared `TokenService` JWT + Redis revocation + authoritative `authVersion` verification, and event rate limits.
 - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler (`Retry-After` on `429`).
 - `modules/health/` — Liveness and readiness probes.
-- `modules/auth/` — Complete authentication, Redis Lua email OTP storage (`OtpStore` / `RedisOtpStore`), refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose user/session repositories.
+- `modules/auth/` — Complete authentication, purpose-isolated Redis Lua email OTP storage (`OtpStore` / `RedisOtpStore`), single-use Redis password-reset grant (`PasswordResetGrantStore`), persistent per-user `authVersion` credential validation, refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose user/session repositories.
 
 Domain feature modules (`rooms`, `polls`, `votes`, `chat`, `notifications`) remain pending future feature branches.
 
@@ -38,11 +38,11 @@ Domain feature modules (`rooms`, `polls`, `votes`, `chat`, `notifications`) rema
 Layout under `frontend/src/`:
 
 - `app/` — Zod-validated `VITE_*` config, `AppProviders` (Redux `Provider`, `AuthBootstrap`, single global `top-center` `<Toaster />`), lazy-loaded `router` with `ProtectedRoute` and `GuestOnlyRoute` guards, and Redux `store` (`authSlice`, `uiSlice`, `baseApi`).
-- `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `RouteFallback`, `FormField`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
+- `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `OtpCodeInput`, `RouteFallback`, `FormField`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
 - `features/auth/` — `authSlice` (strictly in-memory `accessToken`, `csrfToken`, and transient `pendingVerification`), `authApi` (RTK Query endpoints + session restore), `authSchemas` (Zod schemas matching backend policy), `apiError` field-mapping helpers, and route guards.
 - `services/api/baseApi.ts` — Centralized `fetchBaseQuery` (`credentials: 'include'`, Bearer + CSRF header injection, and `WeakMap`-scoped async refresh mutex on eligible `401` responses).
 - `services/socket/` & `hooks/useAuthenticatedSocket.ts` — Lazy `autoConnect: false` Socket.IO client connecting only when authenticated and disconnecting cleanly on logout.
-- `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `DashboardPage`, and `NotFoundPage`.
+- `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `ForgotPasswordPage`, `DashboardPage`, and `NotFoundPage`.
 
 ## Testing Foundations
 
@@ -59,3 +59,4 @@ Layout under `frontend/src/`:
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
+- [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)

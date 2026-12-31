@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  forgotPasswordBodySchema,
   loginBodySchema,
   registerBodySchema,
+  resendPasswordResetOtpBodySchema,
   resendVerificationBodySchema,
+  resetPasswordBodySchema,
   verifyEmailBodySchema,
+  verifyPasswordResetOtpBodySchema,
 } from '../../src/modules/auth/auth.validators.js';
 
 describe('Auth Zod Validation Schemas', () => {
@@ -115,5 +119,52 @@ describe('Auth Zod Validation Schemas', () => {
         injected: true,
       }).success,
     ).toBe(false);
+  });
+
+  it('validates forgot-password, reset-otp, and reset-password schemas strictly', () => {
+    expect(forgotPasswordBodySchema.safeParse({ email: '  USER@Example.com ' })).toMatchObject({
+      success: true,
+      data: { email: 'user@example.com' },
+    });
+    expect(
+      resendPasswordResetOtpBodySchema.safeParse({ email: 'user@example.com', extra: 1 }).success,
+    ).toBe(false);
+
+    expect(
+      verifyPasswordResetOtpBodySchema.safeParse({
+        email: '  USER@Example.com ',
+        otp: ' 654321 ',
+      }),
+    ).toMatchObject({
+      success: true,
+      data: { email: 'user@example.com', otp: '654321' },
+    });
+
+    const mismatch = resetPasswordBodySchema.safeParse({
+      email: 'user@example.com',
+      resetToken: 'opaque-reset-token',
+      password: 'NewStrongPassword!1',
+      confirmPassword: 'DifferentPassword!1',
+    });
+    expect(mismatch.success).toBe(false);
+    if (!mismatch.success) {
+      expect(mismatch.error.issues[0]?.path).toEqual(['confirmPassword']);
+    }
+
+    const validReset = resetPasswordBodySchema.safeParse({
+      email: '  USER@Example.com ',
+      resetToken: '  opaque-reset-token  ',
+      password: 'NewStrongPassword!1',
+      confirmPassword: 'NewStrongPassword!1',
+    });
+    expect(validReset).toMatchObject({
+      success: true,
+      data: {
+        email: 'user@example.com',
+        resetToken: 'opaque-reset-token',
+        password: 'NewStrongPassword!1',
+        confirmPassword: 'NewStrongPassword!1',
+      },
+    });
   });
 });

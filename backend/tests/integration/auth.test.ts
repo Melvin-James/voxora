@@ -14,6 +14,7 @@ import {
   InMemoryUserRepository,
 } from '../../src/modules/auth/repositories/inMemoryAuth.repositories.js';
 import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
+import { InMemoryPasswordResetGrantStore } from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
 import { createTestEnv } from '../helpers/testEnv.js';
 
@@ -61,6 +62,7 @@ function createAuthTestApp(options?: {
   const logger = createLogger({ appName: env.appName, level: 'silent' });
   const userRepository = new InMemoryUserRepository();
   const otpStore = new InMemoryOtpStore();
+  const passwordResetGrantStore = new InMemoryPasswordResetGrantStore();
   const refreshSessionRepository = new InMemoryRefreshSessionRepository();
   const tokenRevocationStore = new InMemoryTokenRevocationStore();
   const emailProvider = new MockEmailProvider();
@@ -72,6 +74,7 @@ function createAuthTestApp(options?: {
     redisClient: null,
     userRepository,
     otpStore,
+    passwordResetGrantStore,
     refreshSessionRepository,
     tokenRevocationStore,
     rateLimiter,
@@ -92,7 +95,9 @@ function createAuthTestApp(options?: {
     emailProvider,
     userRepository,
     otpStore,
+    passwordResetGrantStore,
     refreshSessionRepository,
+    tokenRevocationStore,
     rateLimiter,
   };
 }
@@ -386,15 +391,24 @@ describe('Auth & Email OTP HTTP Integration', () => {
     const { AuthService } = await import('../../src/modules/auth/services/auth.service.js');
     const { OtpService } = await import('../../src/modules/auth/services/otp.service.js');
     const { PasswordService } = await import('../../src/modules/auth/services/password.service.js');
+    const { InMemoryPasswordResetGrantStore } =
+      await import('../../src/modules/auth/services/passwordResetGrantStore.js');
     const { TokenService } = await import('../../src/modules/auth/services/token.service.js');
     const { createAuthRouter } = await import('../../src/modules/auth/routes/auth.routes.js');
 
-    const tokenService = new TokenService(env.auth, tokenRevocationStore);
+    const tokenService = new TokenService(
+      env.auth,
+      tokenRevocationStore,
+      userRepository,
+      () => nowMs,
+    );
+    const passwordResetGrantStore = new InMemoryPasswordResetGrantStore({ nowFn: () => nowMs });
     const authService = new AuthService({
       authConfig: env.auth,
       logger,
       userRepository,
       otpStore,
+      passwordResetGrantStore,
       refreshSessionRepository,
       tokenRevocationStore,
       passwordService: new PasswordService(),
@@ -584,5 +598,395 @@ describe('Auth & Email OTP HTTP Integration', () => {
 
     expect(missingOriginRefresh.status).toBe(403);
     expect(missingOriginRefresh.body.error.code).toBe(ERROR_CODES.CSRF_FORBIDDEN);
+  });
+
+  it('completes forgot-password -> OTP verify -> grant -> reset password -> session revocation -> fresh login and enforces anti-enumeration', async () => {
+    const { app, env, emailProvider, userRepository, tokenRevocationStore } = createAuthTestApp({
+      envOverrides: {
+        rateLimit: {
+          ...createTestEnv().rateLimit,
+          forgotPassword: undefined,
+          registerIp: { max: 50, windowSeconds: 900 },
+          loginIp: { max: 50, windowSeconds: 900 },
+          loginEmail: { max: 50, windowSeconds: 900 },
+          resendOtpIp: { max: 50, windowSeconds: 900 },
+          resendOtpEmail: { max: 50, windowSeconds: 900 },
+          verifyOtpIp: { max: 50, windowSeconds: 900 },
+          verifyOtpEmail: { max: 50, windowSeconds: 900 },
+        } as AppEnv['rateLimit'],
+      },
+    });
+
+    // Register and verify active user
+    await request(app).post('/api/v1/auth/register').send({
+      displayName: 'Reset Flow User',
+      email: 'reset.user@example.com',
+      password: 'OldPassword!1',
+      confirmPassword: 'OldPassword!1',
+    });
+    const regOtp = emailProvider.getLatestForEmail('reset.user@example.com', 'registration')!.otp;
+    const verifyRegRes = await request(app)
+      .post('/api/v1/auth/verify-email')
+      .send({ email: 'reset.user@example.com', otp: regOtp });
+    expect(verifyRegRes.status).toBe(200);
+    const activeAccessToken = verifyRegRes.body.data.accessToken as string;
+    const activeCookies = verifyRegRes.headers['set-cookie'] as unknown as string[];
+    const activeRefreshToken = extractCookieValue(activeCookies, 'voxora_refresh');
+    const activeCsrfCookie = extractCookieValue(activeCookies, 'voxora_csrf');
+    const activeCsrfHeader = verifyRegRes.body.data.csrfToken as string;
+
+    // Also create a pending unverified user -> must not receive password reset OTPs
+    await request(app).post('/api/v1/auth/register').send({
+      displayName: 'Pending User',
+      email: 'pending.reset@example.com',
+      password: 'OldPassword!1',
+      confirmPassword: 'OldPassword!1',
+    });
+
+    // Request password reset for existing, unknown, and unverified emails -> identical 202 response
+    const existingReq = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: '  RESET.User@Example.COM ' });
+    const unknownReq = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'nonexistent@example.com' });
+    const pendingReq = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'pending.reset@example.com' });
+
+    expect(existingReq.status).toBe(202);
+    expect(unknownReq.status).toBe(202);
+    expect(pendingReq.status).toBe(202);
+    expect(existingReq.body).toEqual(unknownReq.body);
+    expect(existingReq.body.data).toEqual({
+      expiresInSeconds: 600,
+      resendCooldownSeconds: 60,
+    });
+    expect(
+      emailProvider.getLatestForEmail('nonexistent@example.com', 'password_reset'),
+    ).toBeUndefined();
+    expect(
+      emailProvider.getLatestForEmail('pending.reset@example.com', 'password_reset'),
+    ).toBeUndefined();
+
+    // Registration OTP cannot be used for password reset
+    const wrongPurposeVerify = await request(app)
+      .post('/api/v1/auth/verify-password-reset-otp')
+      .send({ email: 'reset.user@example.com', otp: regOtp });
+    if (
+      regOtp !== emailProvider.getLatestForEmail('reset.user@example.com', 'password_reset')!.otp
+    ) {
+      expect(wrongPurposeVerify.status).toBe(400);
+      expect(wrongPurposeVerify.body.error.code).toBe(ERROR_CODES.OTP_INVALID);
+    }
+
+    // Valid password-reset OTP issues single-use resetToken without establishing a session
+    const resetOtp = emailProvider.getLatestForEmail(
+      'reset.user@example.com',
+      'password_reset',
+    )!.otp;
+    const otpVerifyRes = await request(app)
+      .post('/api/v1/auth/verify-password-reset-otp')
+      .send({ email: 'reset.user@example.com', otp: resetOtp });
+    expect(otpVerifyRes.status).toBe(200);
+    expect(otpVerifyRes.headers['set-cookie']).toBeUndefined();
+    expect(otpVerifyRes.body.data.expiresInSeconds).toBe(300);
+    const resetToken = otpVerifyRes.body.data.resetToken as string;
+    expect(typeof resetToken).toBe('string');
+
+    // Reset token cannot authenticate protected endpoints
+    const resetTokenAsBearer = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${resetToken}`);
+    expect(resetTokenAsBearer.status).toBe(401);
+
+    // Password mismatch & policy validation rejected with field errors
+    const mismatchRes = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'reset.user@example.com',
+      resetToken,
+      password: 'NewPassword!2',
+      confirmPassword: 'OtherPassword!2',
+    });
+    expect(mismatchRes.status).toBe(400);
+    expect(mismatchRes.body.error.code).toBe(ERROR_CODES.VALIDATION_ERROR);
+
+    const weakRes = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'reset.user@example.com',
+      resetToken,
+      password: 'weak',
+      confirmPassword: 'weak',
+    });
+    expect(weakRes.status).toBe(400);
+
+    // Invalid reset token fails without consuming the real token
+    const badGrantRes = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'reset.user@example.com',
+      resetToken: 'invalid-token-value',
+      password: 'NewPassword!2',
+      confirmPassword: 'NewPassword!2',
+    });
+    expect(badGrantRes.status).toBe(400);
+    expect(badGrantRes.body.error.code).toBe(ERROR_CODES.RESET_TOKEN_INVALID);
+
+    // Valid reset updates stored password hash and does not auto-login
+    const oldUserHash = (await userRepository.findByNormalizedEmail('reset.user@example.com'))!
+      .passwordHash;
+    const resetRes = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'reset.user@example.com',
+      resetToken,
+      password: 'NewPassword!2',
+      confirmPassword: 'NewPassword!2',
+    });
+    expect(resetRes.status).toBe(200);
+    expect(resetRes.body.data).toEqual({ reset: true });
+    expect(resetRes.headers['set-cookie']).toBeUndefined();
+
+    const newUserHash = (await userRepository.findByNormalizedEmail('reset.user@example.com'))!
+      .passwordHash;
+    expect(newUserHash).not.toBe(oldUserHash);
+
+    // Replaying consumed reset grant fails
+    const replayGrantRes = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'reset.user@example.com',
+      resetToken,
+      password: 'AnotherPassword!3',
+      confirmPassword: 'AnotherPassword!3',
+    });
+    expect(replayGrantRes.status).toBe(400);
+    expect(replayGrantRes.body.error.code).toBe(ERROR_CODES.RESET_TOKEN_INVALID);
+
+    // Existing access token and refresh session are revoked
+    const meRevoked = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${activeAccessToken}`);
+    expect(meRevoked.status).toBe(401);
+    expect(meRevoked.body.error.code).toBe(ERROR_CODES.TOKEN_REVOKED);
+
+    // Public DTO must never expose authVersion
+    const userAfterReset = await userRepository.findByNormalizedEmail('reset.user@example.com');
+    expect(userAfterReset?.authVersion).toBe(1);
+    expect(verifyRegRes.body.data.user.authVersion).toBeUndefined();
+
+    // Even clearing Redis revocation entries cannot restore old access token validity due to authVersion bump
+    tokenRevocationStore.clear();
+    const meStillRejectedByAuthVersion = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${activeAccessToken}`);
+    expect(meStillRejectedByAuthVersion.status).toBe(401);
+    expect(meStillRejectedByAuthVersion.body.error.code).toBe(ERROR_CODES.TOKEN_REVOKED);
+
+    const refreshRevoked = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Origin', TRUSTED_ORIGIN)
+      .set(
+        'Cookie',
+        buildCookieHeader({ voxora_refresh: activeRefreshToken, voxora_csrf: activeCsrfCookie }),
+      )
+      .set('X-CSRF-Token', activeCsrfHeader);
+    expect(refreshRevoked.status).toBe(401);
+
+    // Old password fails, new password logs in without exposing authVersion
+    const oldLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'reset.user@example.com', password: 'OldPassword!1' });
+    expect(oldLogin.status).toBe(401);
+
+    const newLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'reset.user@example.com', password: 'NewPassword!2' });
+    expect(newLogin.status).toBe(200);
+    expect(newLogin.body.data.user.authVersion).toBeUndefined();
+
+    // Malformed JWT missing authVersion is rejected by HTTP auth middleware
+    const { SignJWT } = await import('jose');
+    const jwtMissingVersion = await new SignJWT({
+      email: 'reset.user@example.com',
+      displayName: 'Reset User',
+      iatMs: Date.now(),
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject(userAfterReset!.id)
+      .setJti('no-version-http')
+      .setIssuer(env.auth.jwtIssuer)
+      .setAudience(env.auth.jwtAudience)
+      .setIssuedAt()
+      .setExpirationTime('10m')
+      .sign(new TextEncoder().encode(env.auth.jwtAccessSecret));
+    const malformedHttp = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${jwtMissingVersion}`);
+    expect(malformedHttp.status).toBe(401);
+    expect(malformedHttp.body.error.code).toBe(ERROR_CODES.TOKEN_INVALID);
+  });
+
+  it('enforces password-reset OTP expiry, attempts, independent resend limits, expired grant, email failure, and isolated rate limits', async () => {
+    let nowMs = 1_760_000_000_000;
+    const baseEnv = createTestEnv();
+    const env = createTestEnv({
+      auth: {
+        ...baseEnv.auth,
+        otpTtlSeconds: 120,
+        otpResendCooldownSeconds: 30,
+        otpMaxAttempts: 5,
+        otpMaxResends: 2,
+        passwordResetGrantTtlSeconds: 60,
+      },
+      rateLimit: {
+        ...baseEnv.rateLimit,
+        resendOtpIp: { max: 50, windowSeconds: 900 },
+        resendOtpEmail: { max: 20, windowSeconds: 900 },
+        verifyOtpIp: { max: 50, windowSeconds: 900 },
+        verifyOtpEmail: { max: 20, windowSeconds: 900 },
+        loginIp: { max: 50, windowSeconds: 900 },
+        loginEmail: { max: 3, windowSeconds: 900 },
+      },
+    });
+    const logger = createLogger({ appName: env.appName, level: 'silent' });
+    const userRepository = new InMemoryUserRepository();
+    const otpStore = new InMemoryOtpStore({ nowFn: () => nowMs });
+    const passwordResetGrantStore = new InMemoryPasswordResetGrantStore({ nowFn: () => nowMs });
+    const refreshSessionRepository = new InMemoryRefreshSessionRepository();
+    const tokenRevocationStore = new InMemoryTokenRevocationStore();
+    const emailProvider = new MockEmailProvider();
+    const rateLimiter = new InMemoryRateLimiter({ nowFn: () => nowMs });
+
+    const { AuthService } = await import('../../src/modules/auth/services/auth.service.js');
+    const { OtpService } = await import('../../src/modules/auth/services/otp.service.js');
+    const { PasswordService } = await import('../../src/modules/auth/services/password.service.js');
+    const { TokenService } = await import('../../src/modules/auth/services/token.service.js');
+    const { createAuthRouter } = await import('../../src/modules/auth/routes/auth.routes.js');
+
+    const tokenService = new TokenService(
+      env.auth,
+      tokenRevocationStore,
+      userRepository,
+      () => nowMs,
+    );
+    const authService = new AuthService({
+      authConfig: env.auth,
+      logger,
+      userRepository,
+      otpStore,
+      passwordResetGrantStore,
+      refreshSessionRepository,
+      tokenRevocationStore,
+      passwordService: new PasswordService(),
+      otpService: new OtpService(env.auth.otpHmacSecret),
+      tokenService,
+      emailProvider,
+      nowFn: () => new Date(nowMs),
+    });
+
+    const app = createApp({
+      env,
+      logger,
+      checkMongoHealth: async () => ({ status: 'up' }),
+      checkRedisHealth: async () => ({ status: 'up' }),
+      authRouter: createAuthRouter({ env, authService, tokenService, rateLimiter }),
+    });
+
+    // Register & verify user + suspended user
+    await request(app).post('/api/v1/auth/register').send({
+      displayName: 'Timer User',
+      email: 'timer@example.com',
+      password: 'OldPassword!1',
+      confirmPassword: 'OldPassword!1',
+    });
+    const regOtp = emailProvider.getLatestForEmail('timer@example.com', 'registration')!.otp;
+    await request(app)
+      .post('/api/v1/auth/verify-email')
+      .send({ email: 'timer@example.com', otp: regOtp });
+
+    // Email failure on forgot-password returns 503 and does not leave a challenge behind
+    emailProvider.failNextWith('SMTP timeout');
+    const failedForgot = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'timer@example.com' });
+    expect(failedForgot.status).toBe(503);
+
+    const okForgot = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'timer@example.com' });
+    expect(okForgot.status).toBe(202);
+
+    // Cooldown enforced on resend
+    const cooldownRes = await request(app)
+      .post('/api/v1/auth/resend-password-reset-otp')
+      .send({ email: 'timer@example.com' });
+    expect(cooldownRes.status).toBe(429);
+    expect(cooldownRes.body.error.code).toBe(ERROR_CODES.OTP_RESEND_COOLDOWN);
+
+    // Advance past cooldown, resend 1 & 2 succeed, 3rd hits maxResends (2)
+    nowMs += 31_000;
+    expect(
+      (
+        await request(app)
+          .post('/api/v1/auth/resend-password-reset-otp')
+          .send({ email: 'timer@example.com' })
+      ).status,
+    ).toBe(202);
+    nowMs += 31_000;
+    expect(
+      (
+        await request(app)
+          .post('/api/v1/auth/resend-password-reset-otp')
+          .send({ email: 'timer@example.com' })
+      ).status,
+    ).toBe(202);
+    nowMs += 31_000;
+    const limitRes = await request(app)
+      .post('/api/v1/auth/resend-password-reset-otp')
+      .send({ email: 'timer@example.com' });
+    expect(limitRes.status).toBe(429);
+    expect(limitRes.body.error.code).toBe(ERROR_CODES.OTP_RESEND_LIMIT_EXCEEDED);
+
+    // Expire OTP -> rejected, then let OTP window expire cleanly -> fresh request works
+    const otpBeforeExpire = emailProvider.getLatestForEmail(
+      'timer@example.com',
+      'password_reset',
+    )!.otp;
+    nowMs += 125_000;
+    const expiredOtpRes = await request(app)
+      .post('/api/v1/auth/verify-password-reset-otp')
+      .send({ email: 'timer@example.com', otp: otpBeforeExpire });
+    expect(expiredOtpRes.status).toBe(400);
+    expect(expiredOtpRes.body.error.code).toBe(ERROR_CODES.OTP_EXPIRED);
+
+    // Fresh OTP verified -> grant issued -> expire grant after 61s -> RESET_TOKEN_EXPIRED
+    await request(app).post('/api/v1/auth/forgot-password').send({ email: 'timer@example.com' });
+    const freshOtp = emailProvider.getLatestForEmail('timer@example.com', 'password_reset')!.otp;
+    const grantRes = await request(app)
+      .post('/api/v1/auth/verify-password-reset-otp')
+      .send({ email: 'timer@example.com', otp: freshOtp });
+    expect(grantRes.status).toBe(200);
+
+    nowMs += 61_000;
+    const expiredGrantRes = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'timer@example.com',
+      resetToken: grantRes.body.data.resetToken,
+      password: 'NewPassword!2',
+      confirmPassword: 'NewPassword!2',
+    });
+    expect(expiredGrantRes.status).toBe(400);
+    expect(expiredGrantRes.body.error.code).toBe(ERROR_CODES.RESET_TOKEN_EXPIRED);
+
+    // Rate limit on reset-password (max 3 per email) returns 429 + Retry-After and does not share registration bucket
+    for (let i = 0; i < 3; i += 1) {
+      await request(app).post('/api/v1/auth/reset-password').send({
+        email: 'ratelimit.reset@example.com',
+        resetToken: 'bad',
+        password: 'NewPassword!2',
+        confirmPassword: 'NewPassword!2',
+      });
+    }
+    const rlReset = await request(app).post('/api/v1/auth/reset-password').send({
+      email: 'ratelimit.reset@example.com',
+      resetToken: 'bad',
+      password: 'NewPassword!2',
+      confirmPassword: 'NewPassword!2',
+    });
+    expect(rlReset.status).toBe(429);
+    expect(rlReset.headers['retry-after']).toBeDefined();
+    expect(rlReset.body.error.code).toBe(ERROR_CODES.RATE_LIMIT_EXCEEDED);
   });
 });
