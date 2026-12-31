@@ -558,7 +558,7 @@ Never trust a client-supplied `userId`, role, room membership, or message owners
 - Validate email and password inputs.
 - Use generic login errors where appropriate to reduce account enumeration.
 - Add Redis-backed rate limits to login, registration, email OTP verification/resend, refresh, logout-related endpoints, password reset, and other sensitive endpoints, returning `429 Too Many Requests` with `Retry-After` and failing closed safely in production (see [ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
-- Any feature involving user registration or other explicitly verified identities must implement the verification requirements documented in the relevant feature specification end-to-end (for example, registration email OTP verification via the transactional email abstraction before establishing an authenticated session); never fake verification flows or authenticate unverified accounts as verified.
+- Any feature involving user registration or other explicitly verified identities must implement the verification requirements documented in the relevant feature specification end-to-end (for example, registration email OTP verification via the transactional email abstraction and Redis temporary OTP storage ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)) before establishing an authenticated session); never fake verification flows or authenticate unverified accounts as verified.
 - Do not log passwords, OTPs, SMTP credentials, tokens, cookies, or sensitive personal data.
 
 ---
@@ -1366,7 +1366,7 @@ This document establishes standards, but it intentionally does not pretend every
 10. Error tracking and metrics provider.
 11. CI deployment gates and rollback process.
 12. Load-test targets and what “thousands of users” means for this application.
-13. Transactional email delivery and Redis-backed auth rate limiting. **Decided:** Nodemailer + Brevo SMTP relay and centralized `node-redis` Lua rate limiting ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
+13. Transactional email delivery, Redis-backed auth rate limiting, and temporary email OTP storage. **Decided:** Nodemailer + Brevo SMTP relay and centralized `node-redis` Lua rate limiting ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)), with temporary email OTP challenges stored in Redis via atomic Lua scripts ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)).
 
 Testing stacks are also documented in [ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md) (Vitest + Supertest) and [ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md) (Vitest + React Testing Library + MSW + Playwright).
 

@@ -72,7 +72,7 @@ Error response shape:
 
 ### `POST /api/v1/auth/register`
 
-- **Purpose:** Validates registration payload, creates/updates a pending unverified user (`emailVerified: false`), generates a 6-digit CSPRNG OTP (`10m` TTL), persists its HMAC-SHA256 hash, and sends the verification email via Brevo SMTP relay. **Never** establishes an authenticated session or exposes the OTP. Rolls back newly created pending state if email delivery fails.
+- **Purpose:** Validates registration payload, creates/updates a pending unverified user (`emailVerified: false`) in MongoDB, generates a 6-digit CSPRNG OTP (`10m` TTL), stores its HMAC-SHA256 hash in Redis (`voxora:auth:otp:{userId}`), and sends the verification email via Brevo SMTP relay. **Never** establishes an authenticated session or exposes the OTP. Rolls back newly created pending user state if Redis storage or email delivery fails.
 - **Request Body (`RegisterRequestDto`):** `{ displayName, email, password, confirmPassword }`
   - `displayName`: 2–50 trimmed chars
   - `email`: valid email, max 254 chars, normalized lowercase
@@ -83,17 +83,17 @@ Error response shape:
 
 ### `POST /api/v1/auth/verify-email`
 
-- **Purpose:** Atomically verifies the 6-digit OTP against the active challenge (enforcing expiry and max 5 attempts), marks the user `emailVerified: true` / `status: "active"`, establishes a `refresh_sessions` family, and issues access + CSRF + refresh cookies.
+- **Purpose:** Atomically verifies and consumes/deletes the 6-digit OTP in Redis via Lua script (enforcing expiry and max 5 attempts, deleting immediately on success or lockout), marks the user `emailVerified: true` / `status: "active"` in MongoDB, establishes a `refresh_sessions` family, and issues access + CSRF + refresh cookies. If MongoDB activation fails after Redis OTP consumption, clears resend cooldown and returns `503 SERVICE_UNAVAILABLE` so the user can recover immediately via `/resend-verification` without OTP reuse; if activation succeeded before session creation failed, returns `503 SERVICE_UNAVAILABLE` guiding the user to `/login`.
 - **Request Body (`VerifyEmailRequestDto`):** `{ email, otp }` (`otp`: 6-digit string `/^\d{6}$/`)
 - **Response (`200 OK`, `AuthSessionResponseDto`):** `{ user: UserResponseDto, accessToken, csrfToken }` + `Set-Cookie: voxora_refresh`, `voxora_csrf`.
-- **Error Statuses:** `400 VALIDATION_ERROR` / `OTP_INVALID` / `OTP_EXPIRED`, `409 CONFLICT` (already verified), `429 OTP_ATTEMPTS_EXCEEDED` / `RATE_LIMIT_EXCEEDED`.
+- **Error Statuses:** `400 VALIDATION_ERROR` / `OTP_INVALID` / `OTP_EXPIRED`, `403 ACCOUNT_SUSPENDED`, `409 CONFLICT` (already verified), `429 OTP_ATTEMPTS_EXCEEDED` / `RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
 
 ### `POST /api/v1/auth/resend-verification`
 
-- **Purpose:** Issues a new 6-digit OTP (superseding/invalidating the prior OTP and resetting attempts) subject to a 60s cooldown and max 5 resends. Returns a generic `200 OK` message for unknown or already-verified emails without sending mail (anti-enumeration).
+- **Purpose:** Issues a new 6-digit OTP (atomically replacing the prior Redis challenge, resetting attempts and `600s` TTL) subject to a 60s cooldown and max 5 resends. Returns a generic `200 OK` message for unknown or already-verified emails without sending mail (anti-enumeration). If Brevo email delivery fails, performs compare-and-swap restoration of the prior usable challenge (or removes the unsent challenge) so the user is never left with an unsent OTP.
 - **Request Body (`ResendVerificationRequestDto`):** `{ email }`
 - **Response (`200 OK`, `ResendVerificationResponseDto`):** `{ sent: true, resendCooldownSeconds }`
-- **Error Statuses:** `400 VALIDATION_ERROR`, `429 OTP_RESEND_COOLDOWN` / `OTP_RESEND_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 EMAIL_DELIVERY_FAILED`.
+- **Error Statuses:** `400 VALIDATION_ERROR`, `429 OTP_RESEND_COOLDOWN` / `OTP_RESEND_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 EMAIL_DELIVERY_FAILED` / `SERVICE_UNAVAILABLE`.
 
 ### `POST /api/v1/auth/login`
 
@@ -140,3 +140,4 @@ Endpoints for user profile updates, rooms, polls, voting, and chat history remai
 - [Socket.IO Events](./SOCKET_EVENTS.md)
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
+- [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)

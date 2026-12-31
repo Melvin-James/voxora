@@ -15,21 +15,102 @@ export interface UserEntity {
   updatedAt: Date;
 }
 
-export interface EmailOtpChallengeEntity {
-  id: string;
-  userId: string;
-  normalizedEmail: string;
-  purpose: OtpPurpose;
+export interface OtpChallengeSnapshot {
   otpHash: string;
-  expiresAt: Date;
+  purpose: OtpPurpose;
   attempts: number;
   maxAttempts: number;
+  expiresAtMs: number;
+  createdAtMs: number;
+  challengeId: string;
+}
+
+export interface OtpResendMetaSnapshot {
+  purpose: OtpPurpose;
+  lastSentAtMs: number;
   resendCount: number;
   maxResends: number;
-  lastSentAt: Date;
-  consumedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
+  expiresAtMs: number;
+  metaNonce: string;
+}
+
+export interface IssueInitialOtpInput {
+  userId: string;
+  purpose: OtpPurpose;
+  otpHash: string;
+  ttlSeconds: number;
+  maxAttempts: number;
+  maxResends: number;
+  nowMs?: number;
+}
+
+export interface IssuedOtpResult {
+  challengeId: string;
+}
+
+export interface AssertResendEligibleInput {
+  userId: string;
+  purpose: OtpPurpose;
+  cooldownSeconds: number;
+  maxResends: number;
+  nowMs?: number;
+}
+
+export interface ReplaceOtpForResendInput {
+  userId: string;
+  purpose: OtpPurpose;
+  otpHash: string;
+  ttlSeconds: number;
+  maxAttempts: number;
+  cooldownSeconds: number;
+  maxResends: number;
+  nowMs?: number;
+}
+
+export interface ReplacedOtpResult {
+  challengeId: string;
+  metaNonce: string;
+  previousChallenge: OtpChallengeSnapshot | null;
+  previousMeta: OtpResendMetaSnapshot | null;
+}
+
+export interface RestoreReplacedOtpInput {
+  userId: string;
+  purpose: OtpPurpose;
+  expectedChallengeId: string;
+  expectedMetaNonce: string;
+  previousChallenge: OtpChallengeSnapshot | null;
+  previousMeta: OtpResendMetaSnapshot | null;
+  nowMs?: number;
+}
+
+export interface VerifyOtpChallengeInput {
+  userId: string;
+  purpose: OtpPurpose;
+  candidateOtpHash: string;
+  nowMs?: number;
+}
+
+export type VerifyOtpChallengeResult =
+  | { status: 'verified'; attempts: number; maxAttempts: number }
+  | { status: 'not_found' }
+  | { status: 'expired'; attempts: number; maxAttempts: number }
+  | { status: 'invalid'; attempts: number; maxAttempts: number; remainingAttempts: number }
+  | { status: 'attempts_exceeded'; attempts: number; maxAttempts: number };
+
+export interface OtpStore {
+  issueInitialChallenge(input: IssueInitialOtpInput): Promise<IssuedOtpResult>;
+  assertResendEligible(input: AssertResendEligibleInput): Promise<void>;
+  replaceChallengeForResend(input: ReplaceOtpForResendInput): Promise<ReplacedOtpResult>;
+  restoreReplacedChallenge(input: RestoreReplacedOtpInput): Promise<void>;
+  verifyAndConsume(input: VerifyOtpChallengeInput): Promise<VerifyOtpChallengeResult>;
+  invalidateChallenge(
+    userId: string,
+    purpose: OtpPurpose,
+    expectedChallengeId?: string,
+  ): Promise<boolean>;
+  clearResendState(userId: string, purpose?: OtpPurpose): Promise<void>;
+  invalidateForUser(userId: string, purpose?: OtpPurpose): Promise<void>;
 }
 
 export interface RefreshSessionEntity {
@@ -83,37 +164,6 @@ export interface UserRepository {
   updatePendingUser(input: UpdatePendingUserInput): Promise<UserEntity | null>;
   markEmailVerified(userId: string, verifiedAt: Date): Promise<UserEntity | null>;
   deletePendingUserById(userId: string): Promise<boolean>;
-}
-
-export interface IssueOtpChallengeInput {
-  userId: string;
-  normalizedEmail: string;
-  purpose: OtpPurpose;
-  otpHash: string;
-  expiresAt: Date;
-  maxAttempts: number;
-  maxResends: number;
-  resendCount: number;
-  lastSentAt: Date;
-}
-
-export interface EmailOtpRepository {
-  findActiveByEmail(
-    normalizedEmail: string,
-    purpose: OtpPurpose,
-  ): Promise<EmailOtpChallengeEntity | null>;
-  findLatestByEmail(
-    normalizedEmail: string,
-    purpose: OtpPurpose,
-  ): Promise<EmailOtpChallengeEntity | null>;
-  issueChallengeReplacingExisting(input: IssueOtpChallengeInput): Promise<EmailOtpChallengeEntity>;
-  incrementAttemptsIfBelowMax(challengeId: string): Promise<EmailOtpChallengeEntity | null>;
-  consumeActiveChallenge(params: {
-    challengeId: string;
-    otpHash: string;
-    now: Date;
-  }): Promise<EmailOtpChallengeEntity | null>;
-  deleteById(challengeId: string): Promise<boolean>;
 }
 
 export interface CreateRefreshSessionInput {

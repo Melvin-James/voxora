@@ -11,7 +11,7 @@ Voxora is structured as a TypeScript full-stack web application with explicit cl
 - **Frontend (`frontend/`):** React 19 + TypeScript SPA built with Vite 8, styled with **Tailwind CSS** ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and **Radix UI** primitives ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)), validated with **React Hook Form + Zod**, notified via a single global top-center **React Hot Toast** `<Toaster />`, managed via **Redux Toolkit & RTK Query**, and planned for deployment on **Vercel**.
 - **Backend (`backend/`):** Node.js + Express 5 + Socket.IO modular monolith server, planned for deployment on **Render**.
 - **Primary Durable Database:** **MongoDB Atlas** accessed through **Mongoose** ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
-- **Redis & Background Jobs:** Managed Upstash Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) for centralized rate limiting and JWT revocation, plus **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
+- **Redis & Background Jobs:** Managed Upstash Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) for centralized rate limiting, immediate JWT revocation, and temporary email OTP challenges ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)), plus **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
 - **Transactional Email:** **Nodemailer** over **Brevo SMTP relay** (`smtp-relay.brevo.com:587`, STARTTLS) isolated behind the `EmailProvider` abstraction ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
 
 ## Modular Monolith Backend Architecture
@@ -29,7 +29,7 @@ Layout under `backend/src/`:
   - `socket/` — Authenticated Socket.IO server (`createSocketServer`) enforcing origin checks, shared `TokenService` JWT + Redis revocation verification, and event rate limits.
 - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler (`Retry-After` on `429`).
 - `modules/health/` — Liveness and readiness probes.
-- `modules/auth/` — Complete authentication, email OTP verification, refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose + repository abstractions.
+- `modules/auth/` — Complete authentication, Redis Lua email OTP storage (`OtpStore` / `RedisOtpStore`), refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose user/session repositories.
 
 Domain feature modules (`rooms`, `polls`, `votes`, `chat`, `notifications`) remain pending future feature branches.
 
@@ -58,3 +58,4 @@ Layout under `frontend/src/`:
 - [Authentication Implementation Report](./reports/AUTH_IMPLEMENTATION_REPORT.md)
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
+- [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)

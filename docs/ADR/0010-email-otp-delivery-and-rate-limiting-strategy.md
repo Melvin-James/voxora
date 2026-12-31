@@ -38,7 +38,8 @@ Voxora requires mandatory email ownership verification via OTP during user regis
 
 2. **OTP Security & Atomic Verification:**
    - Generate 6-digit numeric OTPs via `crypto.randomInt(0, 1_000_000)` with a 10-minute TTL (`600s`), stored only as an HMAC-SHA256 hash (`OTP_HMAC_SECRET`) bound to `(normalizedEmail, purpose, otp)`.
-   - Enforce max 5 verification attempts and a 60-second resend cooldown (max 5 resends per registration window) using atomic MongoDB updates (`findOneAndUpdate`) to prevent concurrent race conditions, reuse, or stale-OTP validity after resends.
+   - Enforce max 5 verification attempts and a 60-second resend cooldown (max 5 resends per registration window) atomically to prevent concurrent race conditions, reuse, or stale-OTP validity after resends.
+   - *Storage update ([ADR 0011](./0011-redis-temporary-email-otp-storage.md)):* Ephemeral OTP challenge storage and atomic Lua verification/attempt tracking were subsequently migrated from MongoDB (`email_otps`) to Redis (`OtpStore` / `RedisOtpStore`) while preserving all OTP cryptographic and policy rules above.
 
 3. **Centralized Redis Rate Limiting & Failure Policy:**
    - Implement `RateLimiter` / `RedisRateLimiter` in `backend/src/infrastructure/rateLimit/` using an atomic Lua script over `node-redis`.

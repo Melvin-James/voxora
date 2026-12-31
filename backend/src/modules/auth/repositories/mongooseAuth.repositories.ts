@@ -4,10 +4,6 @@ import { ConflictError } from '../../../common/errors/AppError.js';
 import type {
   CreatePendingUserInput,
   CreateRefreshSessionInput,
-  EmailOtpChallengeEntity,
-  EmailOtpRepository,
-  IssueOtpChallengeInput,
-  OtpPurpose,
   RefreshSessionEntity,
   RefreshSessionRepository,
   UpdatePendingUserInput,
@@ -15,7 +11,6 @@ import type {
   UserEntity,
   UserRepository,
 } from '../auth.types.js';
-import { EmailOtpModel, type EmailOtpDocument } from '../models/emailOtp.model.js';
 import {
   RefreshSessionModel,
   type RefreshSessionDocument,
@@ -32,25 +27,6 @@ function mapUserDoc(doc: UserDocument): UserEntity {
     emailVerified: doc.emailVerified,
     emailVerifiedAt: doc.emailVerifiedAt ?? null,
     status: doc.status as UserAccountStatus,
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
-}
-
-function mapOtpDoc(doc: EmailOtpDocument): EmailOtpChallengeEntity {
-  return {
-    id: doc._id.toString(),
-    userId: doc.userId.toString(),
-    normalizedEmail: doc.normalizedEmail,
-    purpose: doc.purpose as OtpPurpose,
-    otpHash: doc.otpHash,
-    expiresAt: doc.expiresAt,
-    attempts: doc.attempts,
-    maxAttempts: doc.maxAttempts,
-    resendCount: doc.resendCount,
-    maxResends: doc.maxResends,
-    lastSentAt: doc.lastSentAt,
-    consumedAt: doc.consumedAt ?? null,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
@@ -167,124 +143,6 @@ export class MongooseUserRepository implements UserRepository {
       return false;
     }
     const result = await UserModel.deleteOne({ _id: userId, emailVerified: false }).exec();
-    return result.deletedCount > 0;
-  }
-}
-
-export class MongooseEmailOtpRepository implements EmailOtpRepository {
-  public async findActiveByEmail(
-    normalizedEmail: string,
-    purpose: OtpPurpose,
-  ): Promise<EmailOtpChallengeEntity | null> {
-    const doc = await EmailOtpModel.findOne({
-      normalizedEmail,
-      purpose,
-      consumedAt: null,
-    }).exec();
-    return doc ? mapOtpDoc(doc) : null;
-  }
-
-  public async findLatestByEmail(
-    normalizedEmail: string,
-    purpose: OtpPurpose,
-  ): Promise<EmailOtpChallengeEntity | null> {
-    const doc = await EmailOtpModel.findOne({
-      normalizedEmail,
-      purpose,
-    })
-      .sort({ createdAt: -1 })
-      .exec();
-    return doc ? mapOtpDoc(doc) : null;
-  }
-
-  public async issueChallengeReplacingExisting(
-    input: IssueOtpChallengeInput,
-  ): Promise<EmailOtpChallengeEntity> {
-    const doc = await EmailOtpModel.findOneAndUpdate(
-      {
-        normalizedEmail: input.normalizedEmail,
-        purpose: input.purpose,
-        consumedAt: null,
-      },
-      {
-        $set: {
-          userId: new mongoose.Types.ObjectId(input.userId),
-          otpHash: input.otpHash,
-          expiresAt: input.expiresAt,
-          attempts: 0,
-          maxAttempts: input.maxAttempts,
-          resendCount: input.resendCount,
-          maxResends: input.maxResends,
-          lastSentAt: input.lastSentAt,
-        },
-        $setOnInsert: {
-          normalizedEmail: input.normalizedEmail,
-          purpose: input.purpose,
-          consumedAt: null,
-        },
-      },
-      {
-        upsert: true,
-        new: true,
-      },
-    ).exec();
-
-    return mapOtpDoc(doc);
-  }
-
-  public async incrementAttemptsIfBelowMax(
-    challengeId: string,
-  ): Promise<EmailOtpChallengeEntity | null> {
-    if (!mongoose.isValidObjectId(challengeId)) {
-      return null;
-    }
-
-    const doc = await EmailOtpModel.findOneAndUpdate(
-      {
-        _id: challengeId,
-        consumedAt: null,
-        $expr: { $lt: ['$attempts', '$maxAttempts'] },
-      },
-      {
-        $inc: { attempts: 1 },
-      },
-      { new: true },
-    ).exec();
-
-    return doc ? mapOtpDoc(doc) : null;
-  }
-
-  public async consumeActiveChallenge(params: {
-    challengeId: string;
-    otpHash: string;
-    now: Date;
-  }): Promise<EmailOtpChallengeEntity | null> {
-    if (!mongoose.isValidObjectId(params.challengeId)) {
-      return null;
-    }
-
-    const doc = await EmailOtpModel.findOneAndUpdate(
-      {
-        _id: params.challengeId,
-        otpHash: params.otpHash,
-        consumedAt: null,
-        expiresAt: { $gt: params.now },
-        $expr: { $lt: ['$attempts', '$maxAttempts'] },
-      },
-      {
-        $set: { consumedAt: params.now },
-      },
-      { new: true },
-    ).exec();
-
-    return doc ? mapOtpDoc(doc) : null;
-  }
-
-  public async deleteById(challengeId: string): Promise<boolean> {
-    if (!mongoose.isValidObjectId(challengeId)) {
-      return false;
-    }
-    const result = await EmailOtpModel.deleteOne({ _id: challengeId }).exec();
     return result.deletedCount > 0;
   }
 }

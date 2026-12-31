@@ -13,7 +13,7 @@ For full persistence requirements and voting durability rules, see [PROJECT_SPEC
 
 ## Redis Responsibility & Established Access Layer
 
-A **managed Redis-compatible service (Upstash Redis)** handles centralized rate limiting, immediate JWT access-token revocation, and planned atomic vote/presence state via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and **BullMQ** ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
+A **managed Redis-compatible service (Upstash Redis)** handles centralized rate limiting, immediate JWT access-token revocation, temporary email OTP challenges and resend metadata ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)), and planned atomic vote/presence state via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and **BullMQ** ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
 
 - **Bootstrap Modules:**
   - `backend/src/database/redis/redisClient.ts` — Manages `node-redis` (`createClient` with `rediss://` TLS and reconnect strategy), lifecycle logging, graceful `quit()`, and `getRedisHealthStatus`.
@@ -25,7 +25,7 @@ A **managed Redis-compatible service (Upstash Redis)** handles centralized rate 
 
 ## Implemented Authentication Collections & Schemas
 
-All Mongoose models are encapsulated behind repository contracts (`UserRepository`, `EmailOtpRepository`, `RefreshSessionRepository`) in `backend/src/modules/auth/repositories/` so services never execute raw Mongoose queries and API responses never expose Mongoose documents.
+All durable Mongoose models are encapsulated behind repository contracts (`UserRepository`, `RefreshSessionRepository`) in `backend/src/modules/auth/repositories/` so services never execute raw Mongoose queries and API responses never expose Mongoose documents. Ephemeral email OTP challenges are stored in Redis via `OtpStore` / `RedisOtpStore` (`backend/src/modules/auth/services/redisOtpStore.ts`), **not** in MongoDB.
 
 ### 1. `users` (`backend/src/modules/auth/models/user.model.ts`)
 
@@ -43,30 +43,7 @@ All Mongoose models are encapsulated behind repository contracts (`UserRepositor
 
 - **Indexes:** `{ normalizedEmail: 1 }` (`unique: true`).
 
-### 2. `email_otps` (`backend/src/modules/auth/models/emailOtp.model.ts`)
-
-| Field | Type | Constraints / Notes |
-| --- | --- | --- |
-| `_id` | `ObjectId` | Primary key |
-| `userId` | `ObjectId` | Ref `User`, required, indexed |
-| `normalizedEmail` | `String` | Required, lowercase, trimmed |
-| `purpose` | `String` | Enum `'registration'`, required |
-| `otpHash` | `String` | Required; HMAC-SHA256 bound to `(purpose, normalizedEmail, otp)` — never plaintext |
-| `expiresAt` | `Date` | Required (explicitly enforced in verification queries) |
-| `attempts` | `Number` | Required, default `0`, `min: 0` |
-| `maxAttempts` | `Number` | Required, default `5` |
-| `resendCount` | `Number` | Required, default `0` |
-| `maxResends` | `Number` | Required, default `5` |
-| `lastSentAt` | `Date` | Required; enforces resend cooldown |
-| `consumedAt` | `Date \| null` | Default `null`; atomically set on consumption |
-| `createdAt`, `updatedAt` | `Date` | Mongoose `timestamps: true` |
-
-- **Indexes:**
-  - `{ normalizedEmail: 1, purpose: 1 }` with `unique: true` and `partialFilterExpression: { consumedAt: null }` — enforces at most one active unconsumed OTP challenge per email & purpose; resending atomically updates this active challenge, superseding the prior `otpHash` and resetting `attempts = 0`.
-  - `{ normalizedEmail: 1, purpose: 1, createdAt: -1 }` — supports latest-challenge cooldown checks.
-  - `{ expiresAt: 1 }` (`expireAfterSeconds: 0`) — background cleanup only (never relied upon as the sole expiry check).
-
-### 3. `refresh_sessions` (`backend/src/modules/auth/models/refreshSession.model.ts`)
+### 2. `refresh_sessions` (`backend/src/modules/auth/models/refreshSession.model.ts`)
 
 | Field | Type | Constraints / Notes |
 | --- | --- | --- |
@@ -89,10 +66,12 @@ All Mongoose models are encapsulated behind repository contracts (`UserRepositor
   - `{ userId: 1, revokedAt: 1 }` — optimizes `logout-all` revocations
   - `{ expiresAt: 1 }` (`expireAfterSeconds: 0`) — background cleanup only
 
-### 4. Redis Key Patterns (Authentication & Rate Limiting)
+### 3. Redis Key Patterns (Authentication, OTP & Rate Limiting)
 
 | Key Pattern | Value / Purpose | TTL |
 | --- | --- | --- |
+| `voxora:auth:otp:{userId}` | Redis Hash (`otpHash`, `purpose`, `attempts`, `maxAttempts`, `expiresAtMs`, `createdAtMs`, `challengeId`); verified/deleted atomically via Lua | `OTP_TTL_SECONDS` (`600s` default); deleted immediately on verify, max attempts, or pending user deletion |
+| `voxora:auth:otp:meta:{userId}` | Redis Hash (`purpose`, `lastSentAtMs`, `resendCount`, `maxResends`, `expiresAtMs`, `metaNonce`); preserves cooldown & resend limit across max-attempt challenge deletions | `OTP_TTL_SECONDS` (`600s` default); deleted on verification or pending user deletion |
 | `rl:{scope}:{identifier}` | Atomic Lua request counter (`INCR` + `PEXPIRE`) | Configured window (e.g. `10s`–`900s`) |
 | `rl:socket:handshake:ip:{ip}` | WebSocket handshake IP counter | `60s` default |
 | `rl:socket:user:{userId}` | Per-user WebSocket event counter across connections | `10s` default |
@@ -111,3 +90,4 @@ All Mongoose models are encapsulated behind repository contracts (`UserRepositor
 - [API Documentation](./API_DOCUMENTATION.md)
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
+- [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
