@@ -24,12 +24,16 @@ import {
   configureBullMQRedisFactory,
 } from './infrastructure/queue/bullmq.js';
 import {
+  createSocketChatRealtimePublisher,
   createSocketPollRealtimePublisher,
   createSocketServer,
+  emitChatTypingUpdate,
   evictUserFromRoomSockets,
+  type ChatSocketPresenceTypingContract,
   type VoxoraSocketServer,
 } from './infrastructure/socket/socketServer.js';
 import { createAuthModule } from './modules/auth/auth.module.js';
+import { createChatModule } from './modules/chat/chat.module.js';
 import { createPollsModule } from './modules/polls/polls.module.js';
 import { createRoomsModule } from './modules/rooms/rooms.module.js';
 import {
@@ -57,6 +61,7 @@ export interface ServerDependencies {
   createRoomsModule: typeof createRoomsModule;
   createPollsModule: typeof createPollsModule;
   createVotesModule: typeof createVotesModule;
+  createChatModule: typeof createChatModule;
   createApp: typeof createApp;
   createSocketServer: typeof createSocketServer;
   createHttpServer: (app: Express) => HttpServer;
@@ -80,6 +85,7 @@ const defaultDependencies: ServerDependencies = {
   createRoomsModule,
   createPollsModule,
   createVotesModule,
+  createChatModule,
   createApp,
   createSocketServer,
   createHttpServer: (app: Express) => createServer(app),
@@ -192,6 +198,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   }
 
   let ioRef: VoxoraSocketServer | null = null;
+  let chatPresenceTypingRef: ChatSocketPresenceTypingContract | null = null;
   const bullmqQueues: Queue[] = [];
   const bullmqWorkers: Worker[] = [];
 
@@ -208,7 +215,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     rateLimiter: authModule.rateLimiter,
     onMemberLeftRoom: async (roomId, userId) => {
       if (ioRef) {
-        await evictUserFromRoomSockets(ioRef, roomId, userId);
+        await evictUserFromRoomSockets(ioRef, roomId, userId, chatPresenceTypingRef ?? undefined);
       }
     },
   });
@@ -258,6 +265,27 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     onPollClosed: (poll) => votesModule.voteService.handlePollClosed(poll),
   });
 
+  const chatRealtimePublisher = createSocketChatRealtimePublisher(
+    () => ioRef,
+    () => chatPresenceTypingRef,
+  );
+
+  const chatModule = deps.createChatModule({
+    env,
+    logger,
+    redisClient,
+    tokenService: authModule.tokenService,
+    rateLimiter: authModule.rateLimiter,
+    roomMembershipReader: roomsModule.roomRepository,
+    realtimePublisher: chatRealtimePublisher,
+    onTypingChanged: async (roomId, typingUsers) => {
+      if (ioRef) {
+        await emitChatTypingUpdate(ioRef, roomId, typingUsers);
+      }
+    },
+  });
+  chatPresenceTypingRef = chatModule.presenceTypingService;
+
   const app = deps.createApp({
     env,
     logger,
@@ -267,6 +295,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     roomsRouter: roomsModule.roomsRouter,
     pollsRouter: pollsModule.pollsRouter,
     votesRouter: votesModule.votesRouter,
+    chatRouter: chatModule.chatRouter,
   });
 
   const httpServer = deps.createHttpServer(app);
@@ -276,6 +305,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     tokenService: authModule.tokenService,
     socketRateLimiter: authModule.socketRateLimiter,
     roomMembershipReader: roomsModule.roomRepository,
+    chatHandlerDeps: {
+      chatService: chatModule.chatService,
+      presenceTypingService: chatModule.presenceTypingService,
+      rateLimiter: authModule.rateLimiter,
+      chatSendUserRule: env.rateLimit.chatSendUser,
+      chatMutationUserRule: env.rateLimit.chatMutationUser,
+    },
     requireOriginHeader: env.nodeEnv === 'production',
   });
   ioRef = io;
@@ -338,6 +374,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
 
       await runStep(() => closeSocketServer(io));
       await runStep(() => closeHttpServer(httpServer));
+      chatModule.presenceTypingService.dispose();
       await runStep(() => deps.closeBullMQWorkers(bullmqWorkers, logger));
       await runStep(() => deps.closeBullMQQueues(bullmqQueues, logger));
       await runStep(() => deps.disconnectRedis(redisClient, logger));

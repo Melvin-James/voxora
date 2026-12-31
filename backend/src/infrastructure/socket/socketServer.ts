@@ -2,20 +2,41 @@ import type { Server as HttpServer } from 'node:http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { z } from 'zod';
 import { ERROR_CODES } from '../../common/constants/errorCodes.js';
-import { AppError } from '../../common/errors/AppError.js';
+import { AppError, TooManyRequestsError } from '../../common/errors/AppError.js';
+import { formatZodIssues } from '../../common/validation/formatZodIssues.js';
+import type { RateLimitRuleConfig } from '../../config/env.js';
 import type { TokenService } from '../../modules/auth/services/token.service.js';
+import type {
+  ChatMessageResponsePayload,
+  ChatRealtimePublisher,
+  RoomPresenceSnapshot,
+  RoomPresenceUser,
+  RoomTypingUser,
+} from '../../modules/chat/chat.types.js';
+import {
+  socketDeleteChatMessageSchema,
+  socketEditChatMessageSchema,
+  socketSendChatMessageSchema,
+  socketTypingSchema,
+  type EditChatMessageRequestDto,
+  type SendChatMessageRequestDto,
+} from '../../modules/chat/chat.validators.js';
+import type { AuthenticatedUser } from '../../modules/auth/auth.types.js';
 import type { RoomMembershipReader } from '../../modules/rooms/rooms.types.js';
 import type { AppLogger } from '../logger/logger.js';
+import type { RateLimiter } from '../rateLimit/rateLimit.types.js';
 import { SocketRateLimitError, type SocketRateLimiter } from '../rateLimit/socketRateLimiter.js';
 import {
   getRoomSocketChannel,
   getUserSocketChannel,
+  SOCKET_CHAT_EVENTS,
   SOCKET_LIFECYCLE_EVENTS,
   SOCKET_POLL_EVENTS,
   SOCKET_ROOM_EVENTS,
   type ClientToServerEvents,
   type InterServerEvents,
   type ServerToClientEvents,
+  type SocketChatAck,
   type SocketData,
   type SocketPollResultsUpdatedPayload,
   type SocketRoomAck,
@@ -28,20 +49,86 @@ export type VoxoraSocketServer = SocketIOServer<
   SocketData
 >;
 
+export interface ChatSocketServiceContract {
+  sendMessage(
+    user: AuthenticatedUser,
+    roomId: string,
+    input: SendChatMessageRequestDto,
+  ): Promise<{ message: ChatMessageResponsePayload; isDuplicate: boolean }>;
+  editMessage(
+    user: AuthenticatedUser,
+    roomId: string,
+    messageId: string,
+    input: EditChatMessageRequestDto,
+  ): Promise<ChatMessageResponsePayload>;
+  deleteMessage(
+    user: AuthenticatedUser,
+    roomId: string,
+    messageId: string,
+  ): Promise<ChatMessageResponsePayload>;
+}
+
+export interface ChatSocketPresenceTypingContract {
+  joinRoom(
+    roomId: string,
+    socketId: string,
+    user: RoomPresenceUser,
+  ): Promise<{ presence: RoomPresenceSnapshot; typingUsers: RoomTypingUser[] }>;
+  leaveRoomSocket(
+    roomId: string,
+    socketId: string,
+    userId: string,
+  ): Promise<{
+    presence: RoomPresenceSnapshot;
+    typingChanged: boolean;
+    typingUsers: RoomTypingUser[];
+  }>;
+  evictUserFromRoom(
+    roomId: string,
+    userId: string,
+  ): Promise<{
+    presence: RoomPresenceSnapshot;
+    typingChanged: boolean;
+    typingUsers: RoomTypingUser[];
+  }>;
+  startTyping(
+    roomId: string,
+    socketId: string,
+    user: RoomTypingUser,
+  ): Promise<{ shouldBroadcast: boolean; typingUsers: RoomTypingUser[] }>;
+  stopTyping(
+    roomId: string,
+    userId: string,
+    socketId?: string,
+  ): Promise<{ changed: boolean; typingUsers: RoomTypingUser[] }>;
+}
+
+export interface ChatSocketHandlerDeps {
+  chatService: ChatSocketServiceContract;
+  presenceTypingService?: ChatSocketPresenceTypingContract;
+  rateLimiter?: RateLimiter;
+  chatSendUserRule?: RateLimitRuleConfig;
+  chatMutationUserRule?: RateLimitRuleConfig;
+}
+
 export interface SocketServerOptions {
   corsOrigins: string[];
   logger: AppLogger;
   tokenService: TokenService;
   socketRateLimiter: SocketRateLimiter;
   roomMembershipReader?: RoomMembershipReader;
+  chatHandlerDeps?: ChatSocketHandlerDeps;
   requireOriginHeader?: boolean;
 }
+
+const ROOM_CHANNEL_PREFIX = 'room:';
 
 const roomSocketPayloadSchema = z.strictObject({
   roomId: z
     .string({ error: 'Room ID is required' })
     .trim()
-    .regex(/^[a-fA-F0-9]{24}$/, 'Invalid room ID format'),
+    .regex(/^[a-fA-F0-9]{24}$/, 'Invalid room ID format')
+    .transform((value) => value.toLowerCase()),
 });
 
 function resolveHandshakeIp(socket: Socket): string {
@@ -65,9 +152,24 @@ function extractHandshakeToken(socket: Socket): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function sendAck(ack: ((res: SocketRoomAck) => void) | undefined, response: SocketRoomAck): void {
+function sendAck<T>(ack: ((res: T) => void) | undefined, response: T): void {
   if (typeof ack === 'function') {
     ack(response);
+  }
+}
+
+export async function emitChatTypingUpdate(
+  io: VoxoraSocketServer,
+  roomId: string,
+  typingUsers: RoomTypingUser[],
+): Promise<void> {
+  const sockets = await io.in(getRoomSocketChannel(roomId)).fetchSockets();
+  for (const sock of sockets) {
+    const recipientUserId = sock.data.user.userId;
+    sock.emit(SOCKET_CHAT_EVENTS.TYPING_UPDATE, {
+      roomId,
+      typingUsers: typingUsers.filter((typer) => typer.userId !== recipientUserId),
+    });
   }
 }
 
@@ -75,8 +177,29 @@ export async function evictUserFromRoomSockets(
   io: VoxoraSocketServer,
   roomId: string,
   userId: string,
+  presenceTypingService?: Pick<ChatSocketPresenceTypingContract, 'evictUserFromRoom'>,
 ): Promise<void> {
-  await io.in(getUserSocketChannel(userId)).socketsLeave(getRoomSocketChannel(roomId));
+  const roomChannel = getRoomSocketChannel(roomId);
+  const userSockets = await io.in(getUserSocketChannel(userId)).fetchSockets();
+  for (const sock of userSockets) {
+    if (sock.rooms.has(roomChannel)) {
+      sock.emit(SOCKET_ROOM_EVENTS.ERROR, {
+        code: ERROR_CODES.ROOM_ACCESS_DENIED,
+        message: 'You no longer have access to this room',
+        roomId,
+      });
+    }
+  }
+
+  await io.in(getUserSocketChannel(userId)).socketsLeave(roomChannel);
+
+  if (presenceTypingService) {
+    const evicted = await presenceTypingService.evictUserFromRoom(roomId, userId);
+    io.to(roomChannel).emit(SOCKET_CHAT_EVENTS.PRESENCE_UPDATE, evicted.presence);
+    if (evicted.typingChanged) {
+      await emitChatTypingUpdate(io, roomId, evicted.typingUsers);
+    }
+  }
 }
 
 export function createSocketPollRealtimePublisher(getIo: () => VoxoraSocketServer | null): {
@@ -133,11 +256,111 @@ export function createSocketPollRealtimePublisher(getIo: () => VoxoraSocketServe
   };
 }
 
+export function createSocketChatRealtimePublisher(
+  getIo: () => VoxoraSocketServer | null,
+  getPresenceTypingService?: () => Pick<ChatSocketPresenceTypingContract, 'stopTyping'> | null,
+): ChatRealtimePublisher {
+  return {
+    publishMessageCreated(message) {
+      const io = getIo();
+      if (!io) {
+        return;
+      }
+      io.to(getRoomSocketChannel(message.roomId)).emit(SOCKET_CHAT_EVENTS.MESSAGE_NEW, {
+        message,
+      });
+    },
+
+    publishMessageUpdated(message) {
+      const io = getIo();
+      if (!io) {
+        return;
+      }
+      io.to(getRoomSocketChannel(message.roomId)).emit(SOCKET_CHAT_EVENTS.MESSAGE_UPDATED, {
+        message,
+      });
+    },
+
+    publishMessageDeleted(payload) {
+      const io = getIo();
+      if (!io) {
+        return;
+      }
+      io.to(getRoomSocketChannel(payload.roomId)).emit(SOCKET_CHAT_EVENTS.MESSAGE_DELETED, payload);
+    },
+
+    async clearUserTypingInRoom(roomId, userId) {
+      const io = getIo();
+      const presenceTypingService = getPresenceTypingService?.();
+      if (!io || !presenceTypingService) {
+        return;
+      }
+      const outcome = await presenceTypingService.stopTyping(roomId, userId);
+      if (outcome.changed) {
+        await emitChatTypingUpdate(io, roomId, outcome.typingUsers);
+      }
+    },
+  };
+}
+
+function toSocketChatError<T>(error: unknown): SocketChatAck<T> {
+  if (error instanceof TooManyRequestsError) {
+    return {
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.message,
+        retryAfterSeconds: error.retryAfterSeconds,
+      },
+    };
+  }
+
+  if (error instanceof AppError) {
+    return {
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.details !== undefined ? { details: error.details } : {}),
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    error: {
+      code: ERROR_CODES.INTERNAL_SERVER_ERROR,
+      message: 'Unable to complete chat action right now',
+    },
+  };
+}
+
+async function enforceUserRateLimit(
+  rateLimiter: RateLimiter | undefined,
+  scope: string,
+  userId: string,
+  rule: RateLimitRuleConfig | undefined,
+): Promise<void> {
+  if (!rateLimiter || !rule) {
+    return;
+  }
+
+  const result = await rateLimiter.consume(`rl:${scope}:${userId}`, rule.max, rule.windowSeconds);
+  if (!result.allowed) {
+    throw new TooManyRequestsError(
+      'Too many requests. Please try again later.',
+      result.retryAfterSeconds,
+      ERROR_CODES.RATE_LIMIT_EXCEEDED,
+    );
+  }
+}
+
 export function createSocketServer(
   httpServer: HttpServer,
   options: SocketServerOptions,
 ): VoxoraSocketServer {
   const io: VoxoraSocketServer = new SocketIOServer(httpServer, {
+    maxHttpBufferSize: 100 * 1024,
     cors: {
       origin: (origin, callback) => {
         if (!origin) {
@@ -211,7 +434,7 @@ export function createSocketServer(
   });
 
   io.on(SOCKET_LIFECYCLE_EVENTS.CONNECTION, (socket) => {
-    const { userId } = socket.data.user;
+    const { userId, displayName } = socket.data.user;
     void socket.join(getUserSocketChannel(userId));
     options.logger.info({ socketId: socket.id, userId }, 'Authenticated socket client connected');
 
@@ -251,6 +474,27 @@ export function createSocketServer(
         });
     });
 
+    const cleanupSocketRoomPresenceAndTyping = async (roomId: string): Promise<void> => {
+      const presenceTypingService = options.chatHandlerDeps?.presenceTypingService;
+      if (!presenceTypingService) {
+        return;
+      }
+
+      try {
+        const left = await presenceTypingService.leaveRoomSocket(roomId, socket.id, userId);
+        const roomChannel = getRoomSocketChannel(roomId);
+        io.to(roomChannel).emit(SOCKET_CHAT_EVENTS.PRESENCE_UPDATE, left.presence);
+        if (left.typingChanged) {
+          await emitChatTypingUpdate(io, roomId, left.typingUsers);
+        }
+      } catch (error) {
+        options.logger.warn(
+          { socketId: socket.id, userId, roomId, err: error },
+          'Failed to clean up ephemeral chat room state',
+        );
+      }
+    };
+
     socket.on(SOCKET_ROOM_EVENTS.JOIN, async (rawPayload, ack) => {
       const parsed = roomSocketPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
@@ -259,7 +503,7 @@ export function createSocketServer(
           message: 'Invalid room ID format',
         };
         socket.emit(SOCKET_ROOM_EVENTS.ERROR, errorPayload);
-        sendAck(ack, { ok: false, error: errorPayload });
+        sendAck<SocketRoomAck>(ack, { ok: false, error: errorPayload });
         return;
       }
 
@@ -270,7 +514,7 @@ export function createSocketServer(
           message: 'Room verification is unavailable',
         };
         socket.emit(SOCKET_ROOM_EVENTS.ERROR, { ...errorPayload, roomId });
-        sendAck(ack, { ok: false, error: errorPayload });
+        sendAck<SocketRoomAck>(ack, { ok: false, error: errorPayload });
         return;
       }
 
@@ -282,12 +526,37 @@ export function createSocketServer(
             message: 'You do not have access to this room',
           };
           socket.emit(SOCKET_ROOM_EVENTS.ERROR, { ...errorPayload, roomId });
-          sendAck(ack, { ok: false, error: errorPayload });
+          sendAck<SocketRoomAck>(ack, { ok: false, error: errorPayload });
           return;
         }
 
-        await socket.join(getRoomSocketChannel(roomId));
-        sendAck(ack, { ok: true, roomId });
+        const roomChannel = getRoomSocketChannel(roomId);
+        await socket.join(roomChannel);
+
+        const presenceTypingService = options.chatHandlerDeps?.presenceTypingService;
+        if (presenceTypingService) {
+          try {
+            const state = await presenceTypingService.joinRoom(roomId, socket.id, {
+              userId,
+              displayName,
+            });
+            io.to(roomChannel).emit(SOCKET_CHAT_EVENTS.PRESENCE_UPDATE, state.presence);
+            const otherTypers = state.typingUsers.filter((typer) => typer.userId !== userId);
+            if (otherTypers.length > 0) {
+              socket.emit(SOCKET_CHAT_EVENTS.TYPING_UPDATE, {
+                roomId,
+                typingUsers: otherTypers,
+              });
+            }
+          } catch (presenceErr) {
+            options.logger.warn(
+              { socketId: socket.id, userId, roomId, err: presenceErr },
+              'Failed to update ephemeral room presence on join',
+            );
+          }
+        }
+
+        sendAck<SocketRoomAck>(ack, { ok: true, roomId });
       } catch (error) {
         options.logger.error(
           { socketId: socket.id, userId, roomId, err: error },
@@ -298,14 +567,14 @@ export function createSocketServer(
           message: 'Unable to verify room membership',
         };
         socket.emit(SOCKET_ROOM_EVENTS.ERROR, { ...errorPayload, roomId });
-        sendAck(ack, { ok: false, error: errorPayload });
+        sendAck<SocketRoomAck>(ack, { ok: false, error: errorPayload });
       }
     });
 
     socket.on(SOCKET_ROOM_EVENTS.LEAVE, async (rawPayload, ack) => {
       const parsed = roomSocketPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
-        sendAck(ack, {
+        sendAck<SocketRoomAck>(ack, {
           ok: false,
           error: {
             code: ERROR_CODES.VALIDATION_ERROR,
@@ -317,7 +586,215 @@ export function createSocketServer(
 
       const { roomId } = parsed.data;
       await socket.leave(getRoomSocketChannel(roomId));
-      sendAck(ack, { ok: true, roomId });
+      await cleanupSocketRoomPresenceAndTyping(roomId);
+      sendAck<SocketRoomAck>(ack, { ok: true, roomId });
+    });
+
+    if (options.chatHandlerDeps) {
+      const chatDeps = options.chatHandlerDeps;
+
+      socket.on(SOCKET_CHAT_EVENTS.MESSAGE_SEND, async (rawPayload, ack) => {
+        const parsed = socketSendChatMessageSchema.safeParse(rawPayload);
+        if (!parsed.success) {
+          sendAck<SocketChatAck<ChatMessageResponsePayload>>(ack, {
+            ok: false,
+            error: {
+              code: ERROR_CODES.VALIDATION_ERROR,
+              message: 'Invalid message payload',
+              details: formatZodIssues(parsed.error, 'body'),
+            },
+          });
+          return;
+        }
+
+        try {
+          await enforceUserRateLimit(
+            chatDeps.rateLimiter,
+            'chat:send:user',
+            userId,
+            chatDeps.chatSendUserRule,
+          );
+
+          const result = await chatDeps.chatService.sendMessage(
+            socket.data.user,
+            parsed.data.roomId,
+            {
+              content: parsed.data.content,
+              clientMessageId: parsed.data.clientMessageId,
+            },
+          );
+          sendAck(ack, { ok: true, data: result.message });
+        } catch (error) {
+          if (error instanceof AppError && error.code === ERROR_CODES.ROOM_ACCESS_DENIED) {
+            await socket.leave(getRoomSocketChannel(parsed.data.roomId));
+          }
+          sendAck(ack, toSocketChatError<ChatMessageResponsePayload>(error));
+        }
+      });
+
+      socket.on(SOCKET_CHAT_EVENTS.MESSAGE_EDIT, async (rawPayload, ack) => {
+        const parsed = socketEditChatMessageSchema.safeParse(rawPayload);
+        if (!parsed.success) {
+          sendAck<SocketChatAck<ChatMessageResponsePayload>>(ack, {
+            ok: false,
+            error: {
+              code: ERROR_CODES.VALIDATION_ERROR,
+              message: 'Invalid edit payload',
+              details: formatZodIssues(parsed.error, 'body'),
+            },
+          });
+          return;
+        }
+
+        try {
+          await enforceUserRateLimit(
+            chatDeps.rateLimiter,
+            'chat:mutate:user',
+            userId,
+            chatDeps.chatMutationUserRule,
+          );
+
+          const updated = await chatDeps.chatService.editMessage(
+            socket.data.user,
+            parsed.data.roomId,
+            parsed.data.messageId,
+            { content: parsed.data.content },
+          );
+          sendAck(ack, { ok: true, data: updated });
+        } catch (error) {
+          if (error instanceof AppError && error.code === ERROR_CODES.ROOM_ACCESS_DENIED) {
+            await socket.leave(getRoomSocketChannel(parsed.data.roomId));
+          }
+          sendAck(ack, toSocketChatError<ChatMessageResponsePayload>(error));
+        }
+      });
+
+      socket.on(SOCKET_CHAT_EVENTS.MESSAGE_DELETE, async (rawPayload, ack) => {
+        const parsed = socketDeleteChatMessageSchema.safeParse(rawPayload);
+        if (!parsed.success) {
+          sendAck<SocketChatAck<ChatMessageResponsePayload>>(ack, {
+            ok: false,
+            error: {
+              code: ERROR_CODES.VALIDATION_ERROR,
+              message: 'Invalid delete payload',
+              details: formatZodIssues(parsed.error, 'body'),
+            },
+          });
+          return;
+        }
+
+        try {
+          await enforceUserRateLimit(
+            chatDeps.rateLimiter,
+            'chat:mutate:user',
+            userId,
+            chatDeps.chatMutationUserRule,
+          );
+
+          const deleted = await chatDeps.chatService.deleteMessage(
+            socket.data.user,
+            parsed.data.roomId,
+            parsed.data.messageId,
+          );
+          sendAck(ack, { ok: true, data: deleted });
+        } catch (error) {
+          if (error instanceof AppError && error.code === ERROR_CODES.ROOM_ACCESS_DENIED) {
+            await socket.leave(getRoomSocketChannel(parsed.data.roomId));
+          }
+          sendAck(ack, toSocketChatError<ChatMessageResponsePayload>(error));
+        }
+      });
+
+      socket.on(SOCKET_CHAT_EVENTS.TYPING_START, async (rawPayload) => {
+        const presenceTypingService = chatDeps.presenceTypingService;
+        if (!presenceTypingService) {
+          return;
+        }
+
+        const parsed = socketTypingSchema.safeParse(rawPayload);
+        if (!parsed.success) {
+          return;
+        }
+
+        const { roomId } = parsed.data;
+        const roomChannel = getRoomSocketChannel(roomId);
+        if (!socket.rooms.has(roomChannel)) {
+          socket.emit(SOCKET_ROOM_EVENTS.ERROR, {
+            code: ERROR_CODES.ROOM_ACCESS_DENIED,
+            message: 'Join the room before sending typing indicators',
+            roomId,
+          });
+          return;
+        }
+
+        try {
+          if (options.roomMembershipReader) {
+            const role = await options.roomMembershipReader.findMembershipRole(roomId, userId);
+            if (!role) {
+              await socket.leave(roomChannel);
+              await cleanupSocketRoomPresenceAndTyping(roomId);
+              socket.emit(SOCKET_ROOM_EVENTS.ERROR, {
+                code: ERROR_CODES.ROOM_ACCESS_DENIED,
+                message: 'You do not have access to this room',
+                roomId,
+              });
+              return;
+            }
+          }
+
+          const outcome = await presenceTypingService.startTyping(roomId, socket.id, {
+            userId,
+            displayName,
+          });
+          if (outcome.shouldBroadcast) {
+            await emitChatTypingUpdate(io, roomId, outcome.typingUsers);
+          }
+        } catch (error) {
+          options.logger.warn(
+            { socketId: socket.id, userId, roomId, err: error },
+            'Failed to process typing start indicator',
+          );
+        }
+      });
+
+      socket.on(SOCKET_CHAT_EVENTS.TYPING_STOP, async (rawPayload) => {
+        const presenceTypingService = chatDeps.presenceTypingService;
+        if (!presenceTypingService) {
+          return;
+        }
+
+        const parsed = socketTypingSchema.safeParse(rawPayload);
+        if (!parsed.success) {
+          return;
+        }
+
+        const { roomId } = parsed.data;
+        if (!socket.rooms.has(getRoomSocketChannel(roomId))) {
+          return;
+        }
+
+        try {
+          const outcome = await presenceTypingService.stopTyping(roomId, userId, socket.id);
+          if (outcome.changed) {
+            await emitChatTypingUpdate(io, roomId, outcome.typingUsers);
+          }
+        } catch (error) {
+          options.logger.warn(
+            { socketId: socket.id, userId, roomId, err: error },
+            'Failed to process typing stop indicator',
+          );
+        }
+      });
+    }
+
+    socket.on(SOCKET_LIFECYCLE_EVENTS.DISCONNECTING, () => {
+      const joinedRooms = Array.from(socket.rooms)
+        .filter((channel) => channel.startsWith(ROOM_CHANNEL_PREFIX))
+        .map((channel) => channel.slice(ROOM_CHANNEL_PREFIX.length));
+
+      for (const roomId of joinedRooms) {
+        void cleanupSocketRoomPresenceAndTyping(roomId);
+      }
     });
 
     socket.on(SOCKET_LIFECYCLE_EVENTS.ERROR, (error) => {
