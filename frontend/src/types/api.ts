@@ -191,3 +191,39 @@ export interface CastVoteResponseData {
   vote: VoteRecord;
   results: PollResultsData;
 }
+
+export interface ChatMessageSender {
+  id: string;
+  displayName: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  sender: ChatMessageSender;
+  content: string | null;
+  clientMessageId: string;
+  deleted: boolean;
+  editedAt: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatPagination {
+  limit: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface ListRoomChatMessagesResponseData {
+  messages: ChatMessage[];
+  pagination: ChatPagination;
+}
+
+export interface ChatPresenceUser {
+  userId: string;
+  displayName: string;
+}
+
+export type ChatTypingUser = ChatPresenceUser;

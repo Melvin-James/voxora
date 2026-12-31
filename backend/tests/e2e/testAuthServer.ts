@@ -5,9 +5,12 @@ import { MockEmailProvider } from '../../src/infrastructure/email/mockEmailProvi
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
 import { InMemoryRateLimiter } from '../../src/infrastructure/rateLimit/inMemoryRateLimiter.js';
 import {
+  createSocketChatRealtimePublisher,
   createSocketPollRealtimePublisher,
   createSocketServer,
+  emitChatTypingUpdate,
   evictUserFromRoomSockets,
+  type ChatSocketPresenceTypingContract,
   type VoxoraSocketServer,
 } from '../../src/infrastructure/socket/socketServer.js';
 import { createAuthModule } from '../../src/modules/auth/auth.module.js';
@@ -18,6 +21,9 @@ import {
 import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
 import { InMemoryPasswordResetGrantStore } from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
+import { createChatModule } from '../../src/modules/chat/chat.module.js';
+import { InMemoryChatRepository } from '../../src/modules/chat/repositories/inMemoryChat.repository.js';
+import { InMemoryChatEphemeralStateStore } from '../../src/modules/chat/stores/inMemoryChatEphemeral.store.js';
 import { createPollsModule } from '../../src/modules/polls/polls.module.js';
 import { InMemoryPollRepository } from '../../src/modules/polls/repositories/inMemoryPoll.repository.js';
 import { InMemoryRoomRepository } from '../../src/modules/rooms/repositories/inMemoryRoom.repository.js';
@@ -63,8 +69,17 @@ async function main() {
   const voteResultsStore = new InMemoryVoteResultsStore({
     nowMsFn: () => Date.now() + timeOffsetMs,
   });
+  const chatRepository = new InMemoryChatRepository();
+  const chatEphemeralStateStore = new InMemoryChatEphemeralStateStore(
+    () => Date.now() + timeOffsetMs,
+  );
   let ioRef: VoxoraSocketServer | null = null;
+  let chatPresenceTypingRef: ChatSocketPresenceTypingContract | null = null;
   const realtimePublisher = createSocketPollRealtimePublisher(() => ioRef);
+  const chatRealtimePublisher = createSocketChatRealtimePublisher(
+    () => ioRef,
+    () => chatPresenceTypingRef,
+  );
 
   const authModule = createAuthModule({
     env,
@@ -89,7 +104,7 @@ async function main() {
     nowFn,
     onMemberLeftRoom: async (roomId, userId) => {
       if (ioRef) {
-        await evictUserFromRoomSockets(ioRef, roomId, userId);
+        await evictUserFromRoomSockets(ioRef, roomId, userId, chatPresenceTypingRef ?? undefined);
       }
     },
   });
@@ -119,6 +134,25 @@ async function main() {
     onPollClosed: (poll) => votesModule.voteService.handlePollClosed(poll),
   });
 
+  const chatModule = createChatModule({
+    env,
+    logger,
+    redisClient: null,
+    tokenService: authModule.tokenService,
+    rateLimiter,
+    roomMembershipReader: roomRepository,
+    chatRepository,
+    chatEphemeralStateStore,
+    realtimePublisher: chatRealtimePublisher,
+    onTypingChanged: async (roomId, typingUsers) => {
+      if (ioRef) {
+        await emitChatTypingUpdate(ioRef, roomId, typingUsers);
+      }
+    },
+    nowFn,
+  });
+  chatPresenceTypingRef = chatModule.presenceTypingService;
+
   const app = createApp({
     env,
     logger,
@@ -128,6 +162,7 @@ async function main() {
     roomsRouter: roomsModule.roomsRouter,
     pollsRouter: pollsModule.pollsRouter,
     votesRouter: votesModule.votesRouter,
+    chatRouter: chatModule.chatRouter,
     configureExtraRoutes: (expressApp) => {
       expressApp.get('/__test/health', (_req, res) => {
         res.status(200).json({ ok: true });
@@ -145,6 +180,9 @@ async function main() {
         pollRepository.clear();
         voteRepository.clear();
         voteResultsStore.clear();
+        chatRepository.clear();
+        chatEphemeralStateStore.clear();
+        chatModule.presenceTypingService.dispose();
         timeOffsetMs = 0;
         res.status(200).json({ reset: true });
       });
@@ -176,6 +214,13 @@ async function main() {
     tokenService: authModule.tokenService,
     socketRateLimiter: authModule.socketRateLimiter,
     roomMembershipReader: roomRepository,
+    chatHandlerDeps: {
+      chatService: chatModule.chatService,
+      presenceTypingService: chatModule.presenceTypingService,
+      rateLimiter,
+      chatSendUserRule: env.rateLimit.chatSendUser,
+      chatMutationUserRule: env.rateLimit.chatMutationUser,
+    },
   });
   ioRef = io;
 

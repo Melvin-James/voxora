@@ -6,9 +6,11 @@ import { Button } from '@/components/atoms/Button';
 import { ConfirmDialog } from '@/components/molecules/ConfirmDialog';
 import { PageHeader } from '@/components/molecules/PageHeader';
 import { parseApiError } from '@/features/auth/utils/apiError';
+import { ChatPanel } from '@/features/chat/components/ChatPanel';
 import { RoomPollsSection } from '@/features/polls/components/RoomPollsSection';
 import { roomsApi, useGetRoomDetailsQuery, useLeaveRoomMutation } from '@/features/rooms/roomsApi';
 import { buildRoomJoinLink, copyToClipboard } from '@/features/rooms/utils/clipboard';
+import { useRoomSocketSubscription } from '@/hooks/useRoomSocketSubscription';
 import { notifyError, notifyInfo, notifySuccess, TOAST_IDS } from '@/lib/toast';
 
 export function RoomDetailPage() {
@@ -36,6 +38,14 @@ export function RoomDetailPage() {
   const [leaveRoomMutation, { isLoading: isLeaving }] = useLeaveRoomMutation();
 
   const room = data?.data ?? null;
+
+  useRoomSocketSubscription({
+    roomId,
+    enabled: Boolean(roomId && room && !hasLeft),
+    onAccessDenied: () => {
+      void refetch();
+    },
+  });
 
   if (!roomId) {
     return (
@@ -221,7 +231,14 @@ export function RoomDetailPage() {
         </section>
       </div>
 
-      <RoomPollsSection roomId={room.id} isOwner={isOwner} />
+      <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
+        <div className="min-w-0 lg:col-span-7">
+          <RoomPollsSection roomId={room.id} isOwner={isOwner} />
+        </div>
+        <div className="min-w-0 lg:col-span-5">
+          <ChatPanel key={room.id} roomId={room.id} />
+        </div>
+      </div>
 
       <ConfirmDialog
         open={leaveConfirmOpen}

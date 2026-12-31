@@ -32,4 +32,6 @@ export const API_ROUTES = {
   ROOM_POLL_CLOSE: '/:roomId/polls/:pollId/close',
   ROOM_POLL_VOTES: '/:roomId/polls/:pollId/votes',
   ROOM_POLL_RESULTS: '/:roomId/polls/:pollId/results',
+  ROOM_MESSAGES: '/:roomId/messages',
+  ROOM_MESSAGE_BY_ID: '/:roomId/messages/:messageId',
 } as const;

@@ -299,9 +299,52 @@ All voting and results endpoints require an authenticated, verified, active Bear
 
 An OpenAPI (`.yaml` / `.json`) machine-readable schema file does **not** currently exist in this repository (`docs/PROJECT_SPECIFICATION.md` Section 12). This Markdown reference and backend Zod DTO contracts remain the authoritative API specification until OpenAPI generation is added in a dedicated documentation task.
 
+## Room Chat Endpoints (`/api/v1/rooms/:roomId/messages`)
+
+All Room Chat endpoints require an authenticated, verified, active Bearer user (`Authorization: Bearer <token>`) and enforce server-side room membership (`RoomMembershipReader.findMembershipRole`). Non-members receive `403 ROOM_ACCESS_DENIED`, and edit/delete actions are strictly author-only (`403 FORBIDDEN`). Client-supplied `senderId` or timestamps are never accepted.
+
+### `POST /api/v1/rooms/:roomId/messages`
+
+- **Purpose:** Persists a new chat message idempotently in MongoDB (`{ roomId, senderId, clientMessageId }` unique index) before clearing sender typing state and broadcasting `chat:message:new` (new creation only) to joined room sockets. Reusing `clientMessageId` for an already-persisted message returns the original message (`200 OK`) without creating a duplicate or re-broadcasting.
+- **Auth / Rate Limit:** Any room `owner` or `member`; Redis scopes `rl:chat:send:ip:*` (`60 / 60s` default) and `rl:chat:send:user:*` (`30 / 60s` default, shared with Socket.IO `chat:message:send`).
+- **Route Params (`RoomChatParamsDto`):** `{ roomId }` (24-hex ObjectId)
+- **Request Body (`SendChatMessageRequestDto`, strict):** `{ content, clientMessageId }`
+  - `content`: required trimmed non-empty string, `1–2000` characters
+  - `clientMessageId`: required trimmed string (`8–128` chars matching `/^[a-zA-Z0-9:_-]{8,128}$/`)
+- **Response (`201 Created` newly created, `200 OK` on idempotent replay; `ChatMessageResponseDto`):** `{ id, roomId, sender: { id, displayName }, content, clientMessageId, deleted, editedAt, deletedAt, createdAt, updatedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `429 RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 SERVICE_UNAVAILABLE`.
+
+### `GET /api/v1/rooms/:roomId/messages`
+
+- **Purpose:** Retrieves room chat history ordered newest-first (`createdAt` desc, `_id` desc) via stable cursor pagination. Soft-deleted messages preserve their stable `id` with `deleted: true` and `content: null` (never exposing deleted text).
+- **Auth / Rate Limit:** Any room `owner` or `member`; Redis scope `rl:chat:read:ip:*` (`120 / 60s` default).
+- **Route Params (`RoomChatParamsDto`):** `{ roomId }`
+- **Query Params (`ListChatMessagesQueryDto`, strict):**
+  - `limit`: optional integer `1–50` (default `30`)
+  - `cursor`: optional opaque `base64url` cursor `{ c, i }` returned by the prior page
+- **Response (`200 OK`, `ListRoomChatMessagesResponseDto`):** `{ messages: ChatMessageResponseDto[], pagination: { limit, hasMore, nextCursor } }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `PATCH /api/v1/rooms/:roomId/messages/:messageId`
+
+- **Purpose:** Updates an owned, non-deleted message's content atomically (`editedAt` stamped) and broadcasts `chat:message:updated` to room sockets. Rejects edits by non-authors (`403 FORBIDDEN`) and edits targeting soft-deleted messages (`409 CHAT_MESSAGE_DELETED`).
+- **Auth / Rate Limit:** Message author (room member) only; Redis scopes `rl:chat:read:ip:*` (`120 / 60s`) and `rl:chat:mutate:user:*` (`30 / 60s`, shared with Socket.IO mutations).
+- **Route Params (`RoomChatMessageItemParamsDto`):** `{ roomId, messageId }`
+- **Request Body (`EditChatMessageRequestDto`, strict):** `{ content }` (trimmed `1–2000` chars)
+- **Response (`200 OK`, `ChatMessageResponseDto`):** Updated message DTO (`editedAt` set).
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `404 CHAT_MESSAGE_NOT_FOUND`, `409 CHAT_MESSAGE_DELETED`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `DELETE /api/v1/rooms/:roomId/messages/:messageId`
+
+- **Purpose:** Soft-deletes an owned message atomically (`deletedAt` stamped, stored `content` cleared) and broadcasts `chat:message:deleted` (omitting original content) to room sockets when newly deleted. Repeated deletion on an already-deleted message returns `200 OK` idempotently.
+- **Auth / Rate Limit:** Message author (room member) only; Redis scopes `rl:chat:read:ip:*` (`120 / 60s`) and `rl:chat:mutate:user:*` (`30 / 60s`).
+- **Route Params (`RoomChatMessageItemParamsDto`):** `{ roomId, messageId }`
+- **Response (`200 OK`, `ChatMessageResponseDto`):** `{ id, ..., content: null, deleted: true, deletedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED` / `FORBIDDEN`, `404 CHAT_MESSAGE_NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
 ## Pending Feature Endpoint Documentation
 
-Endpoints for room chat history remain pending their feature branch.
+Endpoints for user notification preferences remain pending their feature branch.
 
 ## Related Documentation
 
