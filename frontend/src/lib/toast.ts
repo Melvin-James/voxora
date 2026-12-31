@@ -13,6 +13,8 @@ const BASE_TOAST_STYLE = {
 export const TOAST_IDS = {
   AUTH_ACTION: 'voxora-auth-action',
   AUTH_ERROR: 'voxora-auth-error',
+  ROOM_ACTION: 'voxora-room-action',
+  ROOM_ERROR: 'voxora-room-error',
   SESSION_EXPIRED: 'voxora-session-expired',
   NETWORK_ERROR: 'voxora-network-error',
 } as const;

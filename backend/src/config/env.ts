@@ -337,6 +337,49 @@ const rawEnvSchema = z.object({
     3600,
     10,
   ),
+  RATE_LIMIT_ROOM_CREATE_IP_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_CREATE_IP_MAX',
+    1,
+    1000,
+    20,
+  ),
+  RATE_LIMIT_ROOM_CREATE_IP_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_CREATE_IP_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_ROOM_CREATE_USER_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_CREATE_USER_MAX',
+    1,
+    1000,
+    10,
+  ),
+  RATE_LIMIT_ROOM_CREATE_USER_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_CREATE_USER_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_ROOM_JOIN_IP_MAX: createPositiveIntSchema('RATE_LIMIT_ROOM_JOIN_IP_MAX', 1, 1000, 20),
+  RATE_LIMIT_ROOM_JOIN_IP_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_JOIN_IP_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_ROOM_JOIN_USER_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_JOIN_USER_MAX',
+    1,
+    1000,
+    15,
+  ),
+  RATE_LIMIT_ROOM_JOIN_USER_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_ROOM_JOIN_USER_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
 });
 
 const EMAIL_REQUIRED_KEYS = [
@@ -477,6 +520,10 @@ export interface RateLimitEnvConfig {
   socketHandshakeIp: RateLimitRuleConfig;
   socketUserEvent: RateLimitRuleConfig;
   socketConnectionEvent: RateLimitRuleConfig;
+  roomCreateIp: RateLimitRuleConfig;
+  roomCreateUser: RateLimitRuleConfig;
+  roomJoinIp: RateLimitRuleConfig;
+  roomJoinUser: RateLimitRuleConfig;
 }
 
 export interface AuthEnvConfig {
@@ -636,6 +683,22 @@ export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv 
       socketConnectionEvent: {
         max: parsed.RATE_LIMIT_SOCKET_CONNECTION_EVENT_MAX,
         windowSeconds: parsed.RATE_LIMIT_SOCKET_CONNECTION_EVENT_WINDOW_SECONDS,
+      },
+      roomCreateIp: {
+        max: parsed.RATE_LIMIT_ROOM_CREATE_IP_MAX,
+        windowSeconds: parsed.RATE_LIMIT_ROOM_CREATE_IP_WINDOW_SECONDS,
+      },
+      roomCreateUser: {
+        max: parsed.RATE_LIMIT_ROOM_CREATE_USER_MAX,
+        windowSeconds: parsed.RATE_LIMIT_ROOM_CREATE_USER_WINDOW_SECONDS,
+      },
+      roomJoinIp: {
+        max: parsed.RATE_LIMIT_ROOM_JOIN_IP_MAX,
+        windowSeconds: parsed.RATE_LIMIT_ROOM_JOIN_IP_WINDOW_SECONDS,
+      },
+      roomJoinUser: {
+        max: parsed.RATE_LIMIT_ROOM_JOIN_USER_MAX,
+        windowSeconds: parsed.RATE_LIMIT_ROOM_JOIN_USER_WINDOW_SECONDS,
       },
     },
   };

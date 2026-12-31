@@ -84,3 +84,41 @@ export interface VerifyPasswordResetOtpResponseData {
 export interface ResetPasswordResponseData {
   reset: boolean;
 }
+
+export type RoomRole = 'owner' | 'member';
+
+export interface RoomOwner {
+  id: string;
+  displayName: string;
+}
+
+export interface RoomSummary {
+  id: string;
+  name: string;
+  description: string | null;
+  code: string;
+  owner: RoomOwner;
+  role: RoomRole;
+  memberCount: number;
+  joinedAt: string;
+  createdAt: string;
+}
+
+export interface RoomDetail extends RoomSummary {
+  updatedAt: string;
+}
+
+export interface ListMyRoomsResponseData {
+  rooms: RoomSummary[];
+}
+
+export interface JoinRoomResponseData {
+  room: RoomDetail;
+  alreadyMember: boolean;
+}
+
+export interface LeaveRoomResponseData {
+  roomId: string;
+  left: boolean;
+  deletedRoom: boolean;
+}

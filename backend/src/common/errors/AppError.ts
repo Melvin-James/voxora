@@ -70,10 +70,10 @@ export class ForbiddenError extends AppError {
 }
 
 export class NotFoundError extends AppError {
-  constructor(message = 'Resource not found') {
+  constructor(message = 'Resource not found', code: string = ERROR_CODES.NOT_FOUND) {
     super(message, {
       statusCode: HTTP_STATUS.NOT_FOUND,
-      code: ERROR_CODES.NOT_FOUND,
+      code,
     });
   }
 }
