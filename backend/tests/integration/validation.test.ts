@@ -9,19 +9,10 @@ import {
   getValidatedRequest,
   validateRequest,
 } from '../../src/common/validation/validateRequest.js';
-import type { AppEnv } from '../../src/config/env.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
+import { createTestEnv } from '../helpers/testEnv.js';
 
-const testEnv: AppEnv = {
-  nodeEnv: 'test',
-  appName: 'voxora-validation-test',
-  host: '127.0.0.1',
-  port: 4000,
-  logLevel: 'silent',
-  shutdownTimeoutMs: 5000,
-  trustProxy: false,
-  corsOrigins: ['http://localhost:5173'],
-};
+const testEnv = createTestEnv();
 
 const sampleParamsSchema = z.strictObject({
   itemId: z.string().regex(/^[a-z0-9-]+$/, 'itemId must be alphanumeric'),

@@ -1,4 +1,5 @@
 import { Link } from 'react-router';
+import { useAppSelector } from '@/app/store/hooks';
 import { Badge } from '@/components/atoms/Badge';
 import { Button } from '@/components/atoms/Button';
 import { ArchitectureDialog } from '@/components/molecules/ArchitectureDialog';
@@ -22,6 +23,11 @@ const plannedPillars = [
 ] as const;
 
 export function LandingPage() {
+  const authStatus = useAppSelector((state) => state.auth.status);
+  const user = useAppSelector((state) => state.auth.user);
+  const isAuthenticated =
+    (authStatus === 'authenticated' || authStatus === 'refreshing') && Boolean(user);
+
   return (
     <div className="space-y-10">
       <section className="rounded-card border border-line bg-surface p-6 shadow-xs sm:p-10">
@@ -31,12 +37,26 @@ export function LandingPage() {
         </h1>
         <p className="mt-4 max-w-2xl text-base leading-relaxed text-ink-muted">
           Voxora brings live audience polling and room-based conversation together in a single,
-          responsive workspace. This placeholder landing view confirms the core frontend foundation
-          is ready for feature development.
+          responsive workspace. Create an account, verify your email, and sign in to access your
+          authenticated workspace.
         </p>
 
         <div className="mt-6 flex flex-wrap items-center gap-3">
-          <Button asChild variant="primary">
+          {isAuthenticated ? (
+            <Button asChild variant="primary">
+              <Link to="/dashboard">Open Dashboard</Link>
+            </Button>
+          ) : (
+            <>
+              <Button asChild variant="primary">
+                <Link to="/register">Create Account</Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link to="/login">Sign In</Link>
+              </Button>
+            </>
+          )}
+          <Button asChild variant="outline">
             <Link to="/status">Check System Status</Link>
           </Button>
           <ArchitectureDialog />

@@ -4,23 +4,13 @@ import { createApp } from '../../src/app.js';
 import { ERROR_CODES } from '../../src/common/constants/errorCodes.js';
 import type { AppEnv } from '../../src/config/env.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
-
-function createTestEnv(overrides: Partial<AppEnv> = {}): AppEnv {
-  return {
-    nodeEnv: 'test',
-    appName: 'voxora-backend-test',
-    host: '127.0.0.1',
-    port: 4000,
-    logLevel: 'silent',
-    shutdownTimeoutMs: 5000,
-    trustProxy: false,
-    corsOrigins: ['https://app.voxora.test'],
-    ...overrides,
-  };
-}
+import { createTestEnv } from '../helpers/testEnv.js';
 
 function buildApp(envOverrides: Partial<AppEnv> = {}) {
-  const env = createTestEnv(envOverrides);
+  const env = createTestEnv({
+    corsOrigins: ['https://app.voxora.test'],
+    ...envOverrides,
+  });
   const logger = createLogger({ appName: env.appName, level: env.logLevel });
   return createApp({
     env,

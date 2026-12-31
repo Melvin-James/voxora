@@ -14,7 +14,7 @@ export function AppLayout() {
       <footer className="border-t border-line bg-surface py-6">
         <PageContainer className="flex flex-col gap-2 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between">
           <p>Voxora — Every Voice Matters.</p>
-          <p>Application scaffolding baseline</p>
+          <p>Real-Time Polling &amp; Room Discussion</p>
         </PageContainer>
       </footer>
     </div>

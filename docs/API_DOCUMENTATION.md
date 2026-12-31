@@ -1,6 +1,6 @@
 # Voxora API Documentation
 
-This document records the established HTTP API conventions, middleware boundaries, and scaffolded endpoints for **Voxora**.
+This document records the HTTP API conventions, middleware boundaries, authentication contracts, and endpoints for **Voxora**.
 
 For complete API standards and security rules, see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
 
@@ -11,22 +11,23 @@ For complete API standards and security rules, see [PROJECT_SPECIFICATION.md](./
   - Disabled `X-Powered-By` and configurable `trust proxy` (`TRUST_PROXY`).
   - Security headers via `helmet`.
   - Explicit CORS allowlist (`CORS_ORIGIN`, rejecting wildcard `*`) with `credentials: true`.
-  - Bounded request body parsing (`100kb` JSON and URL-encoded limits).
-  - Structured HTTP request logging via `pino-http` with `x-request-id` correlation headers (`backend/src/middleware/requestLogger.ts`).
-  - Reusable Zod request validation (`backend/src/common/validation/validateRequest.ts`) storing parsed DTOs on `res.locals.validated`.
-  - Centralized 404 forwarding (`notFoundHandler`) and centralized error formatting (`errorHandler`).
-- **Validation & DTOs:** Untrusted inputs (`body`, `params`, `query`) and startup configuration are validated with Zod; controllers consume validated Request DTOs and return explicit Response DTOs (`ApiSuccessResponseDto<T>`, `ApiErrorResponseDto`, `HealthLivenessResponseDto`, `HealthReadinessResponseDto`).
-- **Data Exposure:** Production mode suppresses unexpected internal error details and stack traces in API responses.
+  - Bounded request body parsing (`100kb` JSON and URL-encoded limits) and `cookie-parser`.
+  - Structured HTTP request logging via `pino-http` with `x-request-id` correlation headers and sensitive field/OTP/credential redaction (`backend/src/infrastructure/logger/logger.ts`).
+  - Reusable Zod request validation (`backend/src/common/validation/validateRequest.ts`) using strict schemas and storing parsed DTOs on `res.locals.validated`.
+  - Centralized 404 forwarding (`notFoundHandler`) and centralized error formatting (`errorHandler`, automatically attaching `Retry-After` on `429` responses).
+- **Validation & DTOs:** Untrusted inputs (`body`, `params`, `query`) and startup configuration are validated with Zod; controllers consume validated Request DTOs and return explicit Response DTOs (`ApiSuccessResponseDto<T>`, `ApiErrorResponseDto`, `UserResponseDto`, `AuthSessionResponseDto`, `RegisterResponseDto`, etc.).
+- **Data Exposure:** Production mode suppresses unexpected internal error details and stack traces; OTP values, password hashes, refresh token hashes, and SMTP credentials are never returned or logged.
 
-## Authentication & Authorization Overview
+## Authentication, CSRF, Cookies & Rate Limiting
 
-Authentication endpoints and middleware are **not yet implemented** (explicitly out of scope for scaffolding).
-
-The baseline cross-origin JWT cookie, refresh-token rotation, and CSRF architecture is documented in [ADR 0008](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md), with concrete token-delivery and CSRF mechanics requiring final approval prior to implementing the authentication feature.
+- **Access Token:** Short-lived JWT (`15m` default, `HS256`, claims `sub`, `jti`, `iss`, `aud`, `iat`, `exp`, `iatMs`) held in frontend memory only and sent via `Authorization: Bearer <token>`. Verified on protected routes and immediately checked against Redis `jti`/user-cutoff revocation.
+- **Refresh Cookie (`voxora_refresh`):** `256`-bit CSPRNG opaque token (`7d` default) stored only as an HMAC-SHA256 hash in MongoDB `refresh_sessions`. Cookie flags: `HttpOnly`, `Path=/api/v1/auth`, `SameSite=Lax` + `Secure=false` in local HTTP dev, `SameSite=None; Secure=true` in production by default (configurable via `COOKIE_SAME_SITE` and `COOKIE_DOMAIN`).
+- **CSRF Cookie (`voxora_csrf`) & Header (`X-CSRF-Token`):** Issued by `GET /api/v1/auth/csrf` and rotated on `/verify-email`, `/login`, and `/refresh`. Cookie-authenticated mutating routes (`POST /auth/refresh`, `POST /auth/logout`, `POST /auth/logout-all`) require both:
+  1. Trusted `Origin` (or `Referer` fallback) matching `CORS_ORIGIN` (required in production; validated whenever present in all environments).
+  2. Constant-time match between `X-CSRF-Token` request header and the HMAC-signed `HttpOnly` `voxora_csrf` cookie.
+- **Rate Limiting:** Redis-backed (`node-redis` atomic Lua script over Upstash Redis) enforcing IP and normalized-email buckets, setting `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `Retry-After` on `429 RATE_LIMIT_EXCEEDED`. Fails closed (`503 SERVICE_UNAVAILABLE`) in production when Redis is unreachable (see [ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
 
 ## Response and Error Handling Conventions
-
-Standardized helpers in `backend/src/common/responses/apiResponse.ts` enforce uniform JSON envelopes:
 
 Success response shape:
 
@@ -43,40 +44,99 @@ Error response shape:
 ```json
 {
   "success": false,
-  "message": "The request could not be completed",
+  "message": "Request validation failed",
   "error": {
     "code": "VALIDATION_ERROR",
-    "details": []
+    "details": [{ "location": "body", "path": "email", "message": "Enter a valid email address" }]
   }
 }
 ```
 
-`error.details` is omitted in production for internal `5xx` errors (`backend/src/middleware/errorHandler.ts`).
-
-## Established Bootstrap Endpoints
+## Health Endpoints
 
 ### `GET /api/v1/health` and `GET /api/v1/health/live`
 
-- **Purpose:** Application liveness probes confirming the Express process is running (`/api/v1/health` is preserved for existing client compatibility alongside `/api/v1/health/live`). Does not fail when MongoDB or Redis is unavailable.
-- **Status Codes:** `200 OK`
-- **Response `data` (`HealthLivenessResponseDto`):** `{ status: "ok", service, environment, uptimeSeconds, timestamp }`
+- **Purpose:** Application liveness probes (`200 OK`) returning `HealthLivenessResponseDto` (`{ status: "ok", service, environment, uptimeSeconds, timestamp }`).
 
 ### `GET /api/v1/health/ready`
 
-- **Purpose:** Dependency readiness probe verifying live connectivity to MongoDB (via Mongoose `readyState` + `ping()`) and Redis (via `node-redis` `isReady` + `ping()`).
-- **Status Codes:**
-  - `200 OK` when both MongoDB and Redis report `status: "up"` (`data.status: "ready"`).
-  - `503 Service Unavailable` when either dependency reports `"down"` or `"not_configured"` (`data.status: "not_ready"`).
+- **Purpose:** Dependency readiness probe verifying MongoDB and Redis (`200 OK` when both are `"up"`, `503 Service Unavailable` otherwise).
 
-## Feature Endpoint Documentation
+## Authentication & Email OTP Endpoints (`/api/v1/auth`)
 
-**Status: Pending.**
+### `GET /api/v1/auth/csrf`
 
-Product endpoints for authentication/sessions, user profiles, notification preferences, rooms, polls, voting, and chat history have not been implemented yet and will be documented here as each feature branch is built.
+- **Purpose:** Issues a fresh CSRF token pair (`HttpOnly` signed `voxora_csrf` cookie + `{ csrfToken }` JSON body) over CORS-allowlisted origins.
+- **Auth / Rate Limit:** Public; IP rate-limited (`30 / 15m` default).
+- **Status Codes:** `200 OK`, `429 Too Many Requests` (`Retry-After`).
+
+### `POST /api/v1/auth/register`
+
+- **Purpose:** Validates registration payload, creates/updates a pending unverified user (`emailVerified: false`), generates a 6-digit CSPRNG OTP (`10m` TTL), persists its HMAC-SHA256 hash, and sends the verification email via Brevo SMTP relay. **Never** establishes an authenticated session or exposes the OTP. Rolls back newly created pending state if email delivery fails.
+- **Request Body (`RegisterRequestDto`):** `{ displayName, email, password, confirmPassword }`
+  - `displayName`: 2–50 trimmed chars
+  - `email`: valid email, max 254 chars, normalized lowercase
+  - `password`: 8–128 chars with >=1 uppercase, >=1 lowercase, >=1 digit, >=1 special char
+  - `confirmPassword`: must match `password`
+- **Response (`201 Created`, `RegisterResponseDto`):** `{ email, maskedEmail, expiresInSeconds, resendCooldownSeconds }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `409 EMAIL_ALREADY_REGISTERED` (verified email exists), `429 RATE_LIMIT_EXCEEDED` / `OTP_RESEND_COOLDOWN`, `503 EMAIL_DELIVERY_FAILED` / `SERVICE_UNAVAILABLE`.
+
+### `POST /api/v1/auth/verify-email`
+
+- **Purpose:** Atomically verifies the 6-digit OTP against the active challenge (enforcing expiry and max 5 attempts), marks the user `emailVerified: true` / `status: "active"`, establishes a `refresh_sessions` family, and issues access + CSRF + refresh cookies.
+- **Request Body (`VerifyEmailRequestDto`):** `{ email, otp }` (`otp`: 6-digit string `/^\d{6}$/`)
+- **Response (`200 OK`, `AuthSessionResponseDto`):** `{ user: UserResponseDto, accessToken, csrfToken }` + `Set-Cookie: voxora_refresh`, `voxora_csrf`.
+- **Error Statuses:** `400 VALIDATION_ERROR` / `OTP_INVALID` / `OTP_EXPIRED`, `409 CONFLICT` (already verified), `429 OTP_ATTEMPTS_EXCEEDED` / `RATE_LIMIT_EXCEEDED`.
+
+### `POST /api/v1/auth/resend-verification`
+
+- **Purpose:** Issues a new 6-digit OTP (superseding/invalidating the prior OTP and resetting attempts) subject to a 60s cooldown and max 5 resends. Returns a generic `200 OK` message for unknown or already-verified emails without sending mail (anti-enumeration).
+- **Request Body (`ResendVerificationRequestDto`):** `{ email }`
+- **Response (`200 OK`, `ResendVerificationResponseDto`):** `{ sent: true, resendCooldownSeconds }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `429 OTP_RESEND_COOLDOWN` / `OTP_RESEND_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 EMAIL_DELIVERY_FAILED`.
+
+### `POST /api/v1/auth/login`
+
+- **Purpose:** Verifies credentials for a verified account (using Argon2id + dummy timing equalization) and issues a fresh session.
+- **Request Body (`LoginRequestDto`):** `{ email, password }`
+- **Response (`200 OK`, `AuthSessionResponseDto`):** `{ user, accessToken, csrfToken }` + `Set-Cookie: voxora_refresh`, `voxora_csrf`.
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 INVALID_CREDENTIALS` (never reveals whether email or password was wrong), `403 EMAIL_NOT_VERIFIED` (only when credentials match an unverified account, returning `{ email, maskedEmail }` details for redirect to verification), `403 ACCOUNT_SUSPENDED`, `429 RATE_LIMIT_EXCEEDED`.
+
+### `POST /api/v1/auth/refresh`
+
+- **Purpose:** Validates CSRF + `Origin` + `voxora_refresh` cookie, atomically rotates the refresh token within its `familyId`, detects reuse of already-rotated tokens (revoking the entire family), and returns a fresh access token, CSRF token, and rotated cookies. Clears cookies on failure.
+- **Headers / Cookies Required:** `Origin` (production), `X-CSRF-Token`, `Cookie: voxora_refresh=...; voxora_csrf=...`
+- **Response (`200 OK`, `AuthSessionResponseDto`):** `{ user, accessToken, csrfToken }` + rotated cookies.
+- **Error Statuses:** `401 TOKEN_INVALID` / `TOKEN_EXPIRED` / `REFRESH_TOKEN_REUSED`, `403 CSRF_FORBIDDEN`, `429 RATE_LIMIT_EXCEEDED`.
+
+### `POST /api/v1/auth/logout`
+
+- **Purpose:** Idempotently revokes the current refresh session (if cookie present), blacklists the current Bearer `jti` in Redis (if valid Bearer header present), and clears auth cookies.
+- **Headers / Cookies Required:** `Origin` (production), `X-CSRF-Token`, `Cookie: voxora_csrf=...` (plus optional `voxora_refresh` & `Authorization: Bearer ...`)
+- **Response (`200 OK`, `LogoutResponseDto`):** `{ loggedOut: true }`
+
+### `POST /api/v1/auth/logout-all`
+
+- **Purpose:** Revokes all active refresh sessions for the authenticated user, records a Redis user-cutoff timestamp (`auth:revoked:user:{userId}`) + current `jti` so all existing access tokens across all devices fail immediately, and clears cookies.
+- **Headers / Cookies Required:** `Authorization: Bearer <token>`, `Origin` (production), `X-CSRF-Token`, `Cookie: voxora_csrf=...`
+- **Response (`200 OK`, `LogoutAllResponseDto`):** `{ revokedCount }`
+
+### `GET /api/v1/auth/me`
+
+- **Purpose:** Returns the authenticated user's safe `UserResponseDto` derived strictly from the verified Bearer JWT.
+- **Headers Required:** `Authorization: Bearer <token>`
+- **Response (`200 OK`, `MeResponseDto`):** `{ user: UserResponseDto }`
+- **Error Statuses:** `401 UNAUTHORIZED` / `TOKEN_INVALID` / `TOKEN_EXPIRED` / `TOKEN_REVOKED`, `429 RATE_LIMIT_EXCEEDED`.
+
+## Pending Feature Endpoint Documentation
+
+Endpoints for user profile updates, rooms, polls, voting, and chat history remain pending their respective feature branches.
 
 ## Related Documentation
 
 - [Project & Engineering Specification](./PROJECT_SPECIFICATION.md)
 - [Architecture Overview](./ARCHITECTURE.md)
+- [Database Design](./DATABASE_DESIGN.md)
 - [Socket.IO Events](./SOCKET_EVENTS.md)
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
+- [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)

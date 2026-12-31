@@ -34,6 +34,16 @@ function createBaseRawEnv(
     CORS_ORIGIN: 'http://localhost:5173',
     MONGODB_URI: 'mongodb://127.0.0.1:27017/voxora_test',
     REDIS_URL: 'redis://127.0.0.1:6379',
+    JWT_ACCESS_SECRET: 'lifecycle-test-jwt-secret-at-least-32-chars',
+    REFRESH_TOKEN_HMAC_SECRET: 'lifecycle-test-refresh-secret-at-least-32-ch',
+    OTP_HMAC_SECRET: 'lifecycle-test-otp-secret-at-least-32-chars',
+    CSRF_HMAC_SECRET: 'lifecycle-test-csrf-secret-at-least-32-chars',
+    SMTP_HOST: 'smtp-relay.brevo.com',
+    SMTP_PORT: '587',
+    SMTP_USER: 'test-smtp-user',
+    SMTP_PASS: 'test-smtp-pass',
+    EMAIL_FROM_NAME: 'Voxora',
+    EMAIL_FROM_ADDRESS: 'anti26886@gmail.com',
   };
 }
 

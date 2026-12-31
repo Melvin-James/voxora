@@ -7,27 +7,15 @@ import {
   AppError,
   BadRequestError,
   ServiceUnavailableError,
+  TooManyRequestsError,
   ValidationError,
 } from '../../src/common/errors/AppError.js';
-import type { AppEnv } from '../../src/config/env.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
-
-function createTestEnv(nodeEnv: AppEnv['nodeEnv'] = 'test'): AppEnv {
-  return {
-    nodeEnv,
-    appName: 'voxora-backend-test',
-    host: '127.0.0.1',
-    port: 4000,
-    logLevel: 'silent',
-    shutdownTimeoutMs: 5000,
-    trustProxy: false,
-    corsOrigins: ['http://localhost:5173'],
-  };
-}
+import { createTestEnv } from '../helpers/testEnv.js';
 
 describe('Centralized Error Handling', () => {
-  it('formats operational AppError subclasses and ZodError responses consistently', async () => {
-    const env = createTestEnv('test');
+  it('formats operational AppError subclasses, TooManyRequestsError Retry-After, and ZodError consistently', async () => {
+    const env = createTestEnv({ nodeEnv: 'test' });
     const logger = createLogger({ appName: env.appName, level: env.logLevel });
 
     const app = createApp({
@@ -41,6 +29,9 @@ describe('Centralized Error Handling', () => {
         });
         expressApp.get('/test/validation-error', () => {
           throw new ValidationError('Invalid input', [{ path: 'name', message: 'Required' }]);
+        });
+        expressApp.get('/test/too-many', () => {
+          throw new TooManyRequestsError('Slow down', 42);
         });
         expressApp.get('/test/unavailable', () => {
           throw new ServiceUnavailableError('Database unreachable');
@@ -66,6 +57,11 @@ describe('Centralized Error Handling', () => {
     expect(validationRes.status).toBe(400);
     expect(validationRes.body.error.code).toBe(ERROR_CODES.VALIDATION_ERROR);
 
+    const rateLimitRes = await request(app).get('/test/too-many');
+    expect(rateLimitRes.status).toBe(429);
+    expect(rateLimitRes.headers['retry-after']).toBe('42');
+    expect(rateLimitRes.body.error.code).toBe(ERROR_CODES.TOO_MANY_REQUESTS);
+
     const unavailableRes = await request(app).get('/test/unavailable');
     expect(unavailableRes.status).toBe(503);
     expect(unavailableRes.body.error.code).toBe(ERROR_CODES.SERVICE_UNAVAILABLE);
@@ -78,7 +74,7 @@ describe('Centralized Error Handling', () => {
   });
 
   it('formats malformed JSON request bodies with INVALID_JSON error code', async () => {
-    const env = createTestEnv('test');
+    const env = createTestEnv({ nodeEnv: 'test' });
     const logger = createLogger({ appName: env.appName, level: env.logLevel });
 
     const app = createApp({
@@ -109,7 +105,7 @@ describe('Centralized Error Handling', () => {
   });
 
   it('hides internal details in production and includes safe diagnostics in non-production', async () => {
-    const prodEnv = createTestEnv('production');
+    const prodEnv = createTestEnv({ nodeEnv: 'production' });
     const prodApp = createApp({
       env: prodEnv,
       logger: createLogger({ appName: prodEnv.appName, level: 'silent' }),
@@ -144,7 +140,7 @@ describe('Centralized Error Handling', () => {
     expect(prodAppErrRes.status).toBe(500);
     expect(prodAppErrRes.body.error.details).toBeUndefined();
 
-    const devEnv = createTestEnv('development');
+    const devEnv = createTestEnv({ nodeEnv: 'development' });
     const devApp = createApp({
       env: devEnv,
       logger: createLogger({ appName: devEnv.appName, level: 'silent' }),

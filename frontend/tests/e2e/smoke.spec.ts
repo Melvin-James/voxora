@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('renders Voxora landing page and navigates to system status', async ({ page }) => {
   await page.goto('/');
 
-  await expect(page.getByText('Every Voice Matters.')).toBeVisible();
+  await expect(page.getByText('Every Voice Matters.', { exact: true })).toBeVisible();
   await expect(
     page.getByRole('heading', { name: /Voxora — Real-Time Polling & Room Discussion/i }),
   ).toBeVisible();
