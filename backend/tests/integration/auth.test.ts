@@ -10,10 +10,10 @@ import type { RateLimiter } from '../../src/infrastructure/rateLimit/rateLimit.t
 import { RedisRateLimiter } from '../../src/infrastructure/rateLimit/redisRateLimiter.js';
 import { createAuthModule } from '../../src/modules/auth/auth.module.js';
 import {
-  InMemoryEmailOtpRepository,
   InMemoryRefreshSessionRepository,
   InMemoryUserRepository,
 } from '../../src/modules/auth/repositories/inMemoryAuth.repositories.js';
+import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
 import { createTestEnv } from '../helpers/testEnv.js';
 
@@ -60,7 +60,7 @@ function createAuthTestApp(options?: {
   const env = createTestEnv(options?.envOverrides);
   const logger = createLogger({ appName: env.appName, level: 'silent' });
   const userRepository = new InMemoryUserRepository();
-  const emailOtpRepository = new InMemoryEmailOtpRepository();
+  const otpStore = new InMemoryOtpStore();
   const refreshSessionRepository = new InMemoryRefreshSessionRepository();
   const tokenRevocationStore = new InMemoryTokenRevocationStore();
   const emailProvider = new MockEmailProvider();
@@ -71,7 +71,7 @@ function createAuthTestApp(options?: {
     logger,
     redisClient: null,
     userRepository,
-    emailOtpRepository,
+    otpStore,
     refreshSessionRepository,
     tokenRevocationStore,
     rateLimiter,
@@ -91,7 +91,7 @@ function createAuthTestApp(options?: {
     env,
     emailProvider,
     userRepository,
-    emailOtpRepository,
+    otpStore,
     refreshSessionRepository,
     rateLimiter,
   };
@@ -377,7 +377,7 @@ describe('Auth & Email OTP HTTP Integration', () => {
     });
     const logger = createLogger({ appName: env.appName, level: 'silent' });
     const userRepository = new InMemoryUserRepository();
-    const emailOtpRepository = new InMemoryEmailOtpRepository();
+    const otpStore = new InMemoryOtpStore({ nowFn: () => nowMs });
     const refreshSessionRepository = new InMemoryRefreshSessionRepository();
     const tokenRevocationStore = new InMemoryTokenRevocationStore();
     const emailProvider = new MockEmailProvider();
@@ -394,7 +394,7 @@ describe('Auth & Email OTP HTTP Integration', () => {
       authConfig: env.auth,
       logger,
       userRepository,
-      emailOtpRepository,
+      otpStore,
       refreshSessionRepository,
       tokenRevocationStore,
       passwordService: new PasswordService(),
@@ -490,7 +490,8 @@ describe('Auth & Email OTP HTTP Integration', () => {
     ]);
 
     const statuses = concurrentResponses.map((r) => r.status).sort();
-    expect(statuses).toEqual([200, 409]);
+    expect(statuses[0]).toBe(200);
+    expect([400, 409]).toContain(statuses[1]);
 
     const reuseAttempt = await request(app)
       .post('/api/v1/auth/verify-email')

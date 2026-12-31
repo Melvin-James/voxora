@@ -1,14 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ERROR_CODES } from '../../src/common/constants/errorCodes.js';
+import { ServiceUnavailableError } from '../../src/common/errors/AppError.js';
 import { EmailProviderError } from '../../src/infrastructure/email/email.types.js';
 import { MockEmailProvider } from '../../src/infrastructure/email/mockEmailProvider.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
 import {
-  InMemoryEmailOtpRepository,
   InMemoryRefreshSessionRepository,
   InMemoryUserRepository,
 } from '../../src/modules/auth/repositories/inMemoryAuth.repositories.js';
 import { AuthService } from '../../src/modules/auth/services/auth.service.js';
+import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
 import { OtpService } from '../../src/modules/auth/services/otp.service.js';
 import { PasswordService } from '../../src/modules/auth/services/password.service.js';
 import { TokenService } from '../../src/modules/auth/services/token.service.js';
@@ -20,7 +21,7 @@ function createAuthServiceHarness() {
   const env = createTestEnv();
   const logger = createLogger({ appName: env.appName, level: 'silent' });
   const userRepository = new InMemoryUserRepository();
-  const emailOtpRepository = new InMemoryEmailOtpRepository();
+  const otpStore = new InMemoryOtpStore({ nowFn: () => currentMs });
   const refreshSessionRepository = new InMemoryRefreshSessionRepository();
   const tokenRevocationStore = new InMemoryTokenRevocationStore();
   const emailProvider = new MockEmailProvider();
@@ -32,7 +33,7 @@ function createAuthServiceHarness() {
     authConfig: env.auth,
     logger,
     userRepository,
-    emailOtpRepository,
+    otpStore,
     refreshSessionRepository,
     tokenRevocationStore,
     passwordService,
@@ -46,7 +47,7 @@ function createAuthServiceHarness() {
     env,
     authService,
     userRepository,
-    emailOtpRepository,
+    otpStore,
     refreshSessionRepository,
     tokenRevocationStore,
     emailProvider,
@@ -60,7 +61,7 @@ function createAuthServiceHarness() {
 const meta = { userAgent: 'vitest', ipAddress: '127.0.0.1' };
 
 describe('AuthService Unit Tests', () => {
-  it('registers pending user, rolls back on initial email failure, and recovers on retry', async () => {
+  it('registers pending user, rolls back on initial email failure or Redis OTP failure, and recovers on retry', async () => {
     const h = createAuthServiceHarness();
     h.emailProvider.failNextWith('Brevo connection reset');
 
@@ -74,6 +75,25 @@ describe('AuthService Unit Tests', () => {
     ).rejects.toBeInstanceOf(EmailProviderError);
 
     expect(await h.userRepository.findByNormalizedEmail('alex@example.com')).toBeNull();
+
+    // Simulated Redis outage during registration also rolls back newly created pending user
+    const issueSpy = vi
+      .spyOn(h.otpStore, 'issueInitialChallenge')
+      .mockRejectedValueOnce(new ServiceUnavailableError('Redis down'));
+
+    await expect(
+      h.authService.register({
+        displayName: 'Alex Rivera',
+        email: '  Alex@Example.COM ',
+        password: 'StrongPassword!1',
+        confirmPassword: 'StrongPassword!1',
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: ERROR_CODES.SERVICE_UNAVAILABLE,
+    });
+    expect(await h.userRepository.findByNormalizedEmail('alex@example.com')).toBeNull();
+    issueSpy.mockRestore();
 
     const reg = await h.authService.register({
       displayName: 'Alex Rivera',
@@ -97,6 +117,7 @@ describe('AuthService Unit Tests', () => {
       confirmPassword: 'StrongPassword!1',
     });
 
+    const user = (await h.userRepository.findByNormalizedEmail('alex@example.com'))!;
     const otp = h.emailProvider.getLatestForEmail('alex@example.com')!.otp;
 
     const results = await Promise.allSettled([
@@ -109,6 +130,7 @@ describe('AuthService Unit Tests', () => {
     const rejected = results.filter((r) => r.status === 'rejected');
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(2);
+    expect(h.otpStore.getChallengeSnapshot(user.id)).toBeNull();
 
     // Subsequent reuse is also rejected
     await expect(
@@ -118,7 +140,7 @@ describe('AuthService Unit Tests', () => {
     });
   });
 
-  it('enforces OTP expiry, attempt limits, resend cooldown, and invalidates prior OTP on resend', async () => {
+  it('enforces OTP expiry, immediate invalidation on max attempts, resend cooldown preservation, and safe email failure rollback', async () => {
     const h = createAuthServiceHarness();
     await h.authService.register({
       displayName: 'Sam',
@@ -126,6 +148,7 @@ describe('AuthService Unit Tests', () => {
       password: 'StrongPassword!1',
       confirmPassword: 'StrongPassword!1',
     });
+    const user = (await h.userRepository.findByNormalizedEmail('sam@example.com'))!;
     const firstOtp = h.emailProvider.getLatestForEmail('sam@example.com')!.otp;
 
     // Resend during 60s cooldown fails
@@ -136,8 +159,15 @@ describe('AuthService Unit Tests', () => {
       retryAfterSeconds: 60,
     });
 
-    // Advance past cooldown -> resend succeeds and invalidates firstOtp
+    // Failed resend email after cooldown restores firstOtp so it remains usable
     h.advanceSeconds(61);
+    h.emailProvider.failNextWith('Brevo SMTP transient failure');
+    await expect(
+      h.authService.resendVerification({ email: 'sam@example.com' }),
+    ).rejects.toBeInstanceOf(EmailProviderError);
+    expect(h.otpStore.getChallengeSnapshot(user.id)).not.toBeNull();
+
+    // Immediate retry succeeds and invalidates firstOtp
     await h.authService.resendVerification({ email: 'sam@example.com' });
     const secondOtp = h.emailProvider.getLatestForEmail('sam@example.com')!.otp;
 
@@ -149,7 +179,7 @@ describe('AuthService Unit Tests', () => {
       attemptsUsed = 1;
     }
 
-    // Wrong attempts up to maxAttempts - 1 return OTP_INVALID; the 5th returns OTP_ATTEMPTS_EXCEEDED
+    // Wrong attempts up to maxAttempts - 1 return OTP_INVALID; the 5th returns OTP_ATTEMPTS_EXCEEDED and deletes challenge immediately
     const wrongOtp = secondOtp === '000000' ? '111111' : '000000';
     for (let i = attemptsUsed + 1; i <= 4; i += 1) {
       await expect(
@@ -161,10 +191,20 @@ describe('AuthService Unit Tests', () => {
       h.authService.verifyEmail({ email: 'sam@example.com', otp: wrongOtp }, meta),
     ).rejects.toMatchObject({ code: ERROR_CODES.OTP_ATTEMPTS_EXCEEDED });
 
-    // Even valid OTP fails once attempts exceeded
+    // Challenge is deleted immediately upon reaching max attempts
+    expect(h.otpStore.getChallengeSnapshot(user.id)).toBeNull();
+
+    // Even valid OTP fails after max-attempt deletion
     await expect(
       h.authService.verifyEmail({ email: 'sam@example.com', otp: secondOtp }, meta),
-    ).rejects.toMatchObject({ code: ERROR_CODES.OTP_ATTEMPTS_EXCEEDED });
+    ).rejects.toMatchObject({ code: ERROR_CODES.OTP_INVALID });
+
+    // Resend cooldown is still enforced even though the challenge key was deleted
+    await expect(
+      h.authService.resendVerification({ email: 'sam@example.com' }),
+    ).rejects.toMatchObject({
+      code: ERROR_CODES.OTP_RESEND_COOLDOWN,
+    });
 
     // Resend after cooldown issues new OTP, then test expiry after 10 minutes
     h.advanceSeconds(61);
@@ -175,6 +215,89 @@ describe('AuthService Unit Tests', () => {
     await expect(
       h.authService.verifyEmail({ email: 'sam@example.com', otp: thirdOtp }, meta),
     ).rejects.toMatchObject({ code: ERROR_CODES.OTP_EXPIRED });
+    expect(h.otpStore.getChallengeSnapshot(user.id)).toBeNull();
+  });
+
+  it('recovers safely when MongoDB fails after OTP consumption and invalidates OTP on pending user deletion', async () => {
+    const h = createAuthServiceHarness();
+
+    // 1. MongoDB activation failure after Redis OTP consumption
+    await h.authService.register({
+      displayName: 'Recovery User',
+      email: 'recover@example.com',
+      password: 'StrongPassword!1',
+      confirmPassword: 'StrongPassword!1',
+    });
+    const otp1 = h.emailProvider.getLatestForEmail('recover@example.com')!.otp;
+    const markVerifiedSpy = vi
+      .spyOn(h.userRepository, 'markEmailVerified')
+      .mockRejectedValueOnce(new Error('MongoDB primary stepdown'));
+
+    await expect(
+      h.authService.verifyEmail({ email: 'recover@example.com', otp: otp1 }, meta),
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: ERROR_CODES.SERVICE_UNAVAILABLE,
+      details: { recoveryAction: 'resend_verification' },
+    });
+    markVerifiedSpy.mockRestore();
+
+    // Consumed OTP cannot be reused
+    await expect(
+      h.authService.verifyEmail({ email: 'recover@example.com', otp: otp1 }, meta),
+    ).rejects.toMatchObject({ code: ERROR_CODES.OTP_INVALID });
+
+    // Resend cooldown was cleared so recovery resend works immediately without waiting 60s
+    await h.authService.resendVerification({ email: 'recover@example.com' });
+    const otp2 = h.emailProvider.getLatestForEmail('recover@example.com')!.otp;
+    const recoveredSession = await h.authService.verifyEmail(
+      { email: 'recover@example.com', otp: otp2 },
+      meta,
+    );
+    expect(recoveredSession.user.emailVerified).toBe(true);
+
+    // 2. MongoDB session persistence failure after markEmailVerified succeeds -> login recovery works
+    await h.authService.register({
+      displayName: 'Session Recovery',
+      email: 'session.recover@example.com',
+      password: 'StrongPassword!1',
+      confirmPassword: 'StrongPassword!1',
+    });
+    const otpSession = h.emailProvider.getLatestForEmail('session.recover@example.com')!.otp;
+    const createSessionSpy = vi
+      .spyOn(h.refreshSessionRepository, 'create')
+      .mockRejectedValueOnce(new Error('MongoDB write timeout'));
+
+    await expect(
+      h.authService.verifyEmail({ email: 'session.recover@example.com', otp: otpSession }, meta),
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: ERROR_CODES.SERVICE_UNAVAILABLE,
+      details: { recoveryAction: 'login', emailVerified: true },
+    });
+    createSessionSpy.mockRestore();
+
+    const loginSession = await h.authService.login(
+      { email: 'session.recover@example.com', password: 'StrongPassword!1' },
+      meta,
+    );
+    expect(loginSession.user.emailVerified).toBe(true);
+
+    // 3. Deleting a pending user immediately invalidates associated OTP and resend metadata
+    await h.authService.register({
+      displayName: 'Deleted Pending',
+      email: 'delete.pending@example.com',
+      password: 'StrongPassword!1',
+      confirmPassword: 'StrongPassword!1',
+    });
+    const pendingUser = (await h.userRepository.findByNormalizedEmail(
+      'delete.pending@example.com',
+    ))!;
+    expect(h.otpStore.getChallengeSnapshot(pendingUser.id)).not.toBeNull();
+
+    await expect(h.authService.deletePendingUser(pendingUser.id)).resolves.toBe(true);
+    expect(h.otpStore.getChallengeSnapshot(pendingUser.id)).toBeNull();
+    expect(h.otpStore.getMetaSnapshot(pendingUser.id)).toBeNull();
   });
 
   it('rotates refresh tokens, revokes session family on reuse, and supports logout / logout-all', async () => {
