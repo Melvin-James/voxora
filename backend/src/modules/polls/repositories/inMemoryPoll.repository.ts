@@ -26,6 +26,7 @@ function clonePoll(poll: PollEntity): PollEntity {
 
 export class InMemoryPollRepository implements PollRepository {
   private readonly polls = new Map<string, PollEntity>();
+  private readonly pollLocks = new Map<string, Promise<void>>();
 
   // Test-only hooks for simulating concurrent lifecycle transitions.
   public beforeUpdateDraft?: (pollId: string) => Promise<void> | void;
@@ -34,6 +35,7 @@ export class InMemoryPollRepository implements PollRepository {
 
   public clear(): void {
     this.polls.clear();
+    this.pollLocks.clear();
     this.beforeUpdateDraft = undefined;
     this.beforePublish = undefined;
     this.beforeClose = undefined;
@@ -41,6 +43,42 @@ export class InMemoryPollRepository implements PollRepository {
 
   public getPollCount(): number {
     return this.polls.size;
+  }
+
+  /**
+   * Serializes state-mutating operations per pollId so in-memory tests mirror
+   * MongoDB per-document transaction locking during close/vote/snapshot races.
+   */
+  public async runWithPollLock<T>(pollId: string, work: () => Promise<T> | T): Promise<T> {
+    const previous = this.pollLocks.get(pollId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = previous.then(() => current);
+    this.pollLocks.set(pollId, chained);
+
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.pollLocks.get(pollId) === chained) {
+        this.pollLocks.delete(pollId);
+      }
+    }
+  }
+
+  public getPollSnapshotSync(roomId: string, pollId: string): PollEntity | null {
+    const poll = this.polls.get(pollId);
+    if (!poll || poll.roomId !== roomId) {
+      return null;
+    }
+    return clonePoll(poll);
+  }
+
+  public updatePollInLockSync(poll: PollEntity): void {
+    this.polls.set(poll.id, clonePoll(poll));
   }
 
   public async createDraftPoll(input: CreateDraftPollInput): Promise<PollEntity> {
@@ -58,6 +96,7 @@ export class InMemoryPollRepository implements PollRepository {
         text,
       })),
       status: 'draft',
+      eventSequence: 0,
       publishedAt: null,
       closedAt: null,
       createdAt: now,
@@ -179,28 +218,31 @@ export class InMemoryPollRepository implements PollRepository {
       await this.beforePublish(pollId);
     }
 
-    const existing = this.polls.get(pollId);
-    if (!existing || existing.roomId !== roomId) {
-      return { status: 'not_found' };
-    }
+    return this.runWithPollLock(pollId, () => {
+      const existing = this.polls.get(pollId);
+      if (!existing || existing.roomId !== roomId) {
+        return { status: 'not_found' };
+      }
 
-    if (existing.status !== 'draft') {
-      return { status: 'invalid_transition', currentStatus: existing.status };
-    }
+      if (existing.status !== 'draft') {
+        return { status: 'invalid_transition', currentStatus: existing.status };
+      }
 
-    if (existing.options.length < 2) {
-      return { status: 'insufficient_options' };
-    }
+      if (existing.options.length < 2) {
+        return { status: 'insufficient_options' };
+      }
 
-    const updated: PollEntity = {
-      ...existing,
-      status: 'active',
-      publishedAt: now,
-      updatedAt: now,
-    };
+      const updated: PollEntity = {
+        ...existing,
+        status: 'active',
+        eventSequence: existing.eventSequence + 1,
+        publishedAt: now,
+        updatedAt: now,
+      };
 
-    this.polls.set(existing.id, updated);
-    return { status: 'updated', poll: clonePoll(updated) };
+      this.polls.set(existing.id, updated);
+      return { status: 'updated', poll: clonePoll(updated) };
+    });
   }
 
   public async closePoll(
@@ -212,23 +254,26 @@ export class InMemoryPollRepository implements PollRepository {
       await this.beforeClose(pollId);
     }
 
-    const existing = this.polls.get(pollId);
-    if (!existing || existing.roomId !== roomId) {
-      return { status: 'not_found' };
-    }
+    return this.runWithPollLock(pollId, () => {
+      const existing = this.polls.get(pollId);
+      if (!existing || existing.roomId !== roomId) {
+        return { status: 'not_found' };
+      }
 
-    if (existing.status !== 'active') {
-      return { status: 'invalid_transition', currentStatus: existing.status };
-    }
+      if (existing.status !== 'active') {
+        return { status: 'invalid_transition', currentStatus: existing.status };
+      }
 
-    const updated: PollEntity = {
-      ...existing,
-      status: 'closed',
-      closedAt: now,
-      updatedAt: now,
-    };
+      const updated: PollEntity = {
+        ...existing,
+        status: 'closed',
+        eventSequence: existing.eventSequence + 1,
+        closedAt: now,
+        updatedAt: now,
+      };
 
-    this.polls.set(existing.id, updated);
-    return { status: 'updated', poll: clonePoll(updated) };
+      this.polls.set(existing.id, updated);
+      return { status: 'updated', poll: clonePoll(updated) };
+    });
   }
 }

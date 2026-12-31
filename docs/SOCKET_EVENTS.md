@@ -34,18 +34,30 @@ Every connected socket enforces both **per-user** (shared across all active conn
 - When exceeded, the server emits `system:error` (`{ code: "RATE_LIMIT_EXCEEDED", message, retryAfterSeconds }`) to the socket and rejects event delivery (`next(new Error('RATE_LIMIT_EXCEEDED'))`).
 - In production, if Redis is unreachable, event rate limiting fails closed with `system:error` (`SERVICE_UNAVAILABLE`).
 
-## Implemented System & Lifecycle Events
+## Implemented System, Room & Voting Events
 
-| Event                    | Direction        | Purpose / Payload                                               |
-| ------------------------ | ---------------- | --------------------------------------------------------------- |
-| `connection` / `connect` | Built-in         | Authenticated socket established                                |
-| `disconnect`             | Built-in         | Socket closed cleanly or dropped                                |
-| `connect_error`          | Client           | Handshake rejection or transport failure                        |
-| `system:error`           | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }` |
+| Event                    | Direction        | Purpose / Payload & Authorization                                                                                                                                 |
+| ------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connection` / `connect` | Built-in         | Authenticated socket established (socket automatically joins internal `user:{userId}` control channel for multi-tab eviction)                                     |
+| `disconnect`             | Built-in         | Socket closed cleanly or dropped                                                                                                                                  |
+| `connect_error`          | Client           | Handshake rejection or transport failure                                                                                                                          |
+| `system:error`           | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }`                                                                                                   |
+| `room:join`              | Client -> Server | `{ roomId: string }` with optional ack `{ ok: true, roomId } \| { ok: false, error }`. Joins `room:{roomId}` only after server-side `RoomMembershipReader` check. |
+| `room:leave`             | Client -> Server | `{ roomId: string }` with optional ack. Leaves `room:{roomId}` cleanly.                                                                                           |
+| `room:error`             | Server -> Client | `{ code: string, message: string, roomId?: string }` on invalid payload or unauthorized room subscription                                                         |
+| `poll:results:updated`   | Server -> Client | Authoritative aggregate snapshot `{ pollId, roomId, status, resultVersion, totalVotes, options: [{ optionId, text, votes, percentage }], updatedAt }`             |
+
+### Realtime Delivery, Visibility & Reconnect Behavior
+
+- **Visibility Enforcement (`poll:results:updated`):**
+  - On `status === 'closed'`, the server broadcasts to `room:{roomId}` so all connected members see final results.
+  - On `status === 'active'`, `createSocketPollRealtimePublisher` resolves room sockets via `io.in(roomChannel).fetchSockets()` and emits **only** to sockets whose authenticated `user.id` is either the room `ownerId` or in the durable MongoDB `votedUserIds` set (`VoteRepository.findVotedUserIdsForPoll`). Unentitled active non-voters never receive live aggregate counts over WebSockets.
+- **Monotonic Ordering & Recovery:** Clients suppress stale updates (`payload.resultVersion <= cachedResultVersion`, except close transitions at matching or higher versions) and trigger an authoritative `GET /api/v1/rooms/:roomId/polls/:pollId/results` refetch after `disconnect` -> `connect` rejoin ack or if a local cache shows `canViewResults: false` on an active event.
+- **Member Eviction:** Leaving a room via HTTP `DELETE /api/v1/rooms/:roomId/membership/me` triggers `RoomService.onMemberLeftRoom` -> `evictUserFromRoomSockets(io, roomId, userId)` to remove all tabs for `user:{userId}` from `room:{roomId}`.
 
 ## Pending Feature Events
 
-Product-specific event families (`room:*`, `poll:*`, `vote:*`, `chat:*`, `presence:*`) are intentionally **not** exposed yet and will be added on their respective feature branches. Neither Room Management (`feat/room-management`) nor Poll Management (`feat/poll-management`) introduces Socket.IO room or poll events.
+Chat and presence event families (`chat:*`, `presence:*`) remain intentionally unexposed pending their respective feature branches.
 
 ## Related Documentation
 

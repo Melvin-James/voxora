@@ -63,4 +63,23 @@ export const handlers = [
       },
     });
   }),
+
+  http.get(`${API_BASE}/rooms/:roomId/polls/:pollId/results`, ({ params }) => {
+    return HttpResponse.json({
+      success: true,
+      message: 'Poll results retrieved successfully',
+      data: {
+        pollId: String(params.pollId),
+        roomId: String(params.roomId),
+        status: 'active',
+        canViewResults: false,
+        hasVoted: false,
+        selectedOptionId: null,
+        resultVersion: null,
+        totalVotes: null,
+        options: [],
+        updatedAt: '2026-12-31T12:00:00.000Z',
+      },
+    });
+  }),
 ];

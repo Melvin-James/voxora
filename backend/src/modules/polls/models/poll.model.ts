@@ -49,6 +49,12 @@ const pollSchema = new Schema(
       required: true,
       default: 'draft',
     },
+    eventSequence: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+    },
     publishedAt: {
       type: Date,
       default: null,

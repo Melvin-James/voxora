@@ -3,6 +3,7 @@ import { Button } from '@/components/atoms/Button';
 import { EmptyState } from '@/components/molecules/EmptyState';
 import { parseApiError } from '@/features/auth/utils/apiError';
 import { useGetRoomPollsQuery } from '@/features/polls/pollsApi';
+import { useRoomPollSocket } from '@/features/polls/useRoomPollSocket';
 import type { Poll, PollStatus } from '@/types/api';
 import { CreatePollDialog } from './CreatePollDialog';
 import { EditPollDialog } from './EditPollDialog';
@@ -27,6 +28,8 @@ export function RoomPollsSection({ roomId, isOwner }: RoomPollsSectionProps) {
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editingPoll, setEditingPoll] = useState<Poll | null>(null);
+
+  useRoomPollSocket({ roomId, enabled: Boolean(roomId) });
 
   const queryArg =
     statusFilter === 'all'
