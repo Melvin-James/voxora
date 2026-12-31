@@ -13,6 +13,8 @@ import {
 import { InMemoryOtpStore } from '../../src/modules/auth/services/inMemoryOtpStore.js';
 import { InMemoryPasswordResetGrantStore } from '../../src/modules/auth/services/passwordResetGrantStore.js';
 import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
+import { InMemoryRoomRepository } from '../../src/modules/rooms/repositories/inMemoryRoom.repository.js';
+import { createRoomsModule } from '../../src/modules/rooms/rooms.module.js';
 
 /**
  * Isolated test-only server harness for Playwright E2E tests.
@@ -42,6 +44,10 @@ async function main() {
   const tokenRevocationStore = new InMemoryTokenRevocationStore();
   const emailProvider = new MockEmailProvider();
   const rateLimiter = new InMemoryRateLimiter({ nowFn: () => Date.now() + timeOffsetMs });
+  const roomRepository = new InMemoryRoomRepository({
+    resolveOwnerDisplayName: async (ownerId) =>
+      (await userRepository.findById(ownerId))?.displayName ?? null,
+  });
 
   const authModule = createAuthModule({
     env,
@@ -57,12 +63,22 @@ async function main() {
     nowFn,
   });
 
+  const roomsModule = createRoomsModule({
+    env,
+    logger,
+    tokenService: authModule.tokenService,
+    rateLimiter,
+    roomRepository,
+    nowFn,
+  });
+
   const app = createApp({
     env,
     logger,
     checkMongoHealth: async () => ({ status: 'up' }),
     checkRedisHealth: async () => ({ status: 'up' }),
     authRouter: authModule.authRouter,
+    roomsRouter: roomsModule.roomsRouter,
     configureExtraRoutes: (expressApp) => {
       expressApp.get('/__test/health', (_req, res) => {
         res.status(200).json({ ok: true });
@@ -76,6 +92,7 @@ async function main() {
         tokenRevocationStore.clear();
         emailProvider.clear();
         rateLimiter.clear();
+        roomRepository.clear();
         timeOffsetMs = 0;
         res.status(200).json({ reset: true });
       });

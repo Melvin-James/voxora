@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Slot } from 'radix-ui';
 import { cn } from '@/utils/cn';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'outline';
+export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -16,6 +16,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   primary: 'bg-brand text-white hover:bg-brand-hover shadow-xs',
   secondary: 'bg-accent text-white hover:opacity-90 shadow-xs',
   outline: 'border border-line bg-surface text-ink hover:bg-canvas',
+  danger: 'bg-danger text-white hover:opacity-90 shadow-xs',
 };
 
 const sizeClasses: Record<ButtonSize, string> = {

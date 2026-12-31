@@ -1,4 +1,5 @@
-import mongoose from 'mongoose';
+import mongoose, { type ClientSession } from 'mongoose';
+import { ServiceUnavailableError } from '../../common/errors/AppError.js';
 import type { DependencyStatus } from '../../common/types/api.js';
 import type { AppLogger } from '../../infrastructure/logger/logger.js';
 
@@ -79,5 +80,24 @@ export async function getMongoHealthStatus(isConfigured: boolean): Promise<Depen
       status: 'down',
       detail: error instanceof Error ? error.message : 'MongoDB ping failed',
     };
+  }
+}
+
+export async function runInMongoTransaction<T>(
+  work: (session: ClientSession) => Promise<T>,
+): Promise<T> {
+  if (mongoose.connection.readyState !== 1) {
+    throw new ServiceUnavailableError('Database service is temporarily unavailable');
+  }
+
+  const session = await mongoose.startSession();
+  try {
+    let result!: T;
+    await session.withTransaction(async () => {
+      result = await work(session);
+    });
+    return result;
+  } finally {
+    await session.endSession();
   }
 }

@@ -29,6 +29,18 @@ const DashboardPage = lazy(() =>
   import('@/pages/DashboardPage').then((module) => ({ default: module.DashboardPage })),
 );
 
+const RoomsPage = lazy(() =>
+  import('@/pages/RoomsPage').then((module) => ({ default: module.RoomsPage })),
+);
+
+const JoinRoomPage = lazy(() =>
+  import('@/pages/JoinRoomPage').then((module) => ({ default: module.JoinRoomPage })),
+);
+
+const RoomDetailPage = lazy(() =>
+  import('@/pages/RoomDetailPage').then((module) => ({ default: module.RoomDetailPage })),
+);
+
 export function LazyStatusPage() {
   return (
     <Suspense fallback={<RouteFallback />}>
@@ -81,6 +93,30 @@ export function LazyDashboardPage() {
   return (
     <Suspense fallback={<RouteFallback />}>
       <DashboardPage />
+    </Suspense>
+  );
+}
+
+export function LazyRoomsPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <RoomsPage />
+    </Suspense>
+  );
+}
+
+export function LazyJoinRoomPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <JoinRoomPage />
+    </Suspense>
+  );
+}
+
+export function LazyRoomDetailPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <RoomDetailPage />
     </Suspense>
   );
 }

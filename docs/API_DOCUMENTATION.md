@@ -168,9 +168,52 @@ Error response shape:
 - **Response (`200 OK`, `MeResponseDto`):** `{ user: UserResponseDto }`
 - **Error Statuses:** `401 UNAUTHORIZED` / `TOKEN_INVALID` / `TOKEN_EXPIRED` / `TOKEN_REVOKED`, `429 RATE_LIMIT_EXCEEDED`.
 
+## Room Management Endpoints (`/api/v1/rooms`)
+
+All Room endpoints require an authenticated, verified, active user (`Authorization: Bearer <token>` verified through `TokenService.verifyAccessToken` with `authVersion` enforcement). Client-supplied user IDs or roles are never accepted, and room detail/leave access verifies server-side membership before exposing any room data.
+
+### `POST /api/v1/rooms`
+
+- **Purpose:** Creates a new persistent room with a backend-generated CSPRNG code (`VX-XXXXXX`, unambiguous uppercase alphabet) and inserts the creator into `room_members` as `'owner'` inside a MongoDB multi-document transaction ([ADR 0013](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)). Retries unique code collisions up to 5 times.
+- **Auth / Rate Limit:** Authenticated verified Bearer user; Redis scopes `rl:rooms:create:ip:*` (`20 / 15m` default) and `rl:rooms:create:user:*` (`10 / 15m` default).
+- **Request Body (`CreateRoomRequestDto`):** `{ name, description? }`
+  - `name`: required trimmed string, `2–80` characters
+  - `description`: optional trimmed string or `null`, up to `400` characters (empty trimmed strings normalize to `null`)
+- **Response (`201 Created`, `RoomDetailResponseDto`):** `{ id, name, description, code, owner: { id, displayName }, role: 'owner', memberCount: 1, joinedAt, createdAt, updatedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `429 RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 ROOM_CODE_GENERATION_FAILED` / `SERVICE_UNAVAILABLE`.
+
+### `GET /api/v1/rooms`
+
+- **Purpose:** Returns all rooms owned or joined by the authenticated user using a single index-backed MongoDB aggregation (`room_members` -> `$lookup rooms` -> projected `$lookup users`) ordered by `joinedAt` descending (zero N+1 queries).
+- **Auth / Rate Limit:** Authenticated verified Bearer user; Redis scope `rl:rooms:read:ip:*` (`30 / 15m` default).
+- **Response (`200 OK`, `ListMyRoomsResponseDto`):** `{ rooms: RoomSummaryResponseDto[] }`
+- **Error Statuses:** `401 UNAUTHORIZED` / `TOKEN_*`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `GET /api/v1/rooms/:roomId`
+
+- **Purpose:** Retrieves full room details for an authenticated member. Non-members and nonexistent room IDs both return `403 ROOM_ACCESS_DENIED` to prevent room existence enumeration.
+- **Route Params (`GetRoomParamsDto`):** `{ roomId }` (24-hex ObjectId)
+- **Response (`200 OK`, `RoomDetailResponseDto`):** `{ id, name, description, code, owner: { id, displayName }, role, memberCount, joinedAt, createdAt, updatedAt }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
+### `POST /api/v1/rooms/join`
+
+- **Purpose:** Normalizes the submitted room code (case-insensitive whitespace/hyphen normalization into `VX-XXXXXX`), looks up the room via its unique `code` index, and creates a `'member'` membership transactionally (relying on the unique `(roomId, userId)` index and transactional `memberCount` update to prevent duplicate memberships under concurrent requests). Joining an already-joined room is idempotent and returns `200 OK` without creating duplicate records.
+- **Auth / Rate Limit:** Authenticated verified Bearer user; Redis scopes `rl:rooms:join:ip:*` (`20 / 15m` default) and `rl:rooms:join:user:*` (`15 / 15m` default).
+- **Request Body (`JoinRoomRequestDto`):** `{ code }`
+- **Response (`201 Created` when newly joined, `200 OK` when already a member; `JoinRoomResponseDto`):** `{ room: RoomDetailResponseDto, alreadyMember: boolean }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `404 ROOM_NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED` (with `Retry-After`), `503 SERVICE_UNAVAILABLE`.
+
+### `DELETE /api/v1/rooms/:roomId/membership/me`
+
+- **Purpose:** Leaves a room on behalf of the authenticated member only. Regular `'member'` users are removed and `memberCount` is decremented transactionally (`{ deletedRoom: false }`). Room owners (`'owner'`) are rejected with `409 ROOM_OWNER_CANNOT_LEAVE` while any other member remains; when the owner is the sole remaining member (`memberCount === 1`), both the room and owner membership are deleted atomically (`{ deletedRoom: true }`). Repeated requests or non-member calls return `403 ROOM_ACCESS_DENIED`.
+- **Route Params (`GetRoomParamsDto`):** `{ roomId }` (24-hex ObjectId)
+- **Response (`200 OK`, `LeaveRoomResponseDto`):** `{ roomId, left: true, deletedRoom: boolean }`
+- **Error Statuses:** `400 VALIDATION_ERROR`, `401 UNAUTHORIZED` / `TOKEN_*`, `403 ROOM_ACCESS_DENIED`, `409 ROOM_OWNER_CANNOT_LEAVE`, `429 RATE_LIMIT_EXCEEDED`, `503 SERVICE_UNAVAILABLE`.
+
 ## Pending Feature Endpoint Documentation
 
-Endpoints for user profile updates, rooms, polls, voting, and chat history remain pending their respective feature branches.
+Endpoints for user profile updates, polls, voting, and chat history remain pending their respective feature branches.
 
 ## Related Documentation
 

@@ -23,6 +23,7 @@ import {
   type VoxoraSocketServer,
 } from './infrastructure/socket/socketServer.js';
 import { createAuthModule } from './modules/auth/auth.module.js';
+import { createRoomsModule } from './modules/rooms/rooms.module.js';
 
 export interface ServerDependencies {
   validateEnv: typeof validateEnv;
@@ -36,6 +37,7 @@ export interface ServerDependencies {
   configureBullMQRedisFactory: typeof configureBullMQRedisFactory;
   closeBullMQQueues: typeof closeBullMQQueues;
   createAuthModule: typeof createAuthModule;
+  createRoomsModule: typeof createRoomsModule;
   createApp: typeof createApp;
   createSocketServer: typeof createSocketServer;
   createHttpServer: (app: Express) => HttpServer;
@@ -53,6 +55,7 @@ const defaultDependencies: ServerDependencies = {
   configureBullMQRedisFactory,
   closeBullMQQueues,
   createAuthModule,
+  createRoomsModule,
   createApp,
   createSocketServer,
   createHttpServer: (app: Express) => createServer(app),
@@ -170,12 +173,20 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     redisClient,
   });
 
+  const roomsModule = deps.createRoomsModule({
+    env,
+    logger,
+    tokenService: authModule.tokenService,
+    rateLimiter: authModule.rateLimiter,
+  });
+
   const app = deps.createApp({
     env,
     logger,
     checkMongoHealth: () => deps.getMongoHealthStatus(Boolean(env.mongodbUri)),
     checkRedisHealth: () => deps.getRedisHealthStatus(redisClient, Boolean(env.redisUrl)),
     authRouter: authModule.authRouter,
+    roomsRouter: roomsModule.roomsRouter,
   });
 
   const httpServer = deps.createHttpServer(app);
