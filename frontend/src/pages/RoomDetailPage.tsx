@@ -6,6 +6,7 @@ import { Button } from '@/components/atoms/Button';
 import { ConfirmDialog } from '@/components/molecules/ConfirmDialog';
 import { PageHeader } from '@/components/molecules/PageHeader';
 import { parseApiError } from '@/features/auth/utils/apiError';
+import { RoomPollsSection } from '@/features/polls/components/RoomPollsSection';
 import { roomsApi, useGetRoomDetailsQuery, useLeaveRoomMutation } from '@/features/rooms/roomsApi';
 import { buildRoomJoinLink, copyToClipboard } from '@/features/rooms/utils/clipboard';
 import { notifyError, notifyInfo, notifySuccess, TOAST_IDS } from '@/lib/toast';
@@ -219,6 +220,8 @@ export function RoomDetailPage() {
           </div>
         </section>
       </div>
+
+      <RoomPollsSection roomId={room.id} isOwner={isOwner} />
 
       <ConfirmDialog
         open={leaveConfirmOpen}

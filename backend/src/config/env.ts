@@ -380,6 +380,42 @@ const rawEnvSchema = z.object({
     86400,
     900,
   ),
+  RATE_LIMIT_POLL_CREATE_IP_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_CREATE_IP_MAX',
+    1,
+    1000,
+    30,
+  ),
+  RATE_LIMIT_POLL_CREATE_IP_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_CREATE_IP_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_POLL_CREATE_USER_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_CREATE_USER_MAX',
+    1,
+    1000,
+    20,
+  ),
+  RATE_LIMIT_POLL_CREATE_USER_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_CREATE_USER_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
+  RATE_LIMIT_POLL_MUTATION_USER_MAX: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_MUTATION_USER_MAX',
+    1,
+    1000,
+    40,
+  ),
+  RATE_LIMIT_POLL_MUTATION_USER_WINDOW_SECONDS: createPositiveIntSchema(
+    'RATE_LIMIT_POLL_MUTATION_USER_WINDOW_SECONDS',
+    1,
+    86400,
+    900,
+  ),
 });
 
 const EMAIL_REQUIRED_KEYS = [
@@ -524,6 +560,9 @@ export interface RateLimitEnvConfig {
   roomCreateUser: RateLimitRuleConfig;
   roomJoinIp: RateLimitRuleConfig;
   roomJoinUser: RateLimitRuleConfig;
+  pollCreateIp: RateLimitRuleConfig;
+  pollCreateUser: RateLimitRuleConfig;
+  pollMutationUser: RateLimitRuleConfig;
 }
 
 export interface AuthEnvConfig {
@@ -699,6 +738,18 @@ export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv 
       roomJoinUser: {
         max: parsed.RATE_LIMIT_ROOM_JOIN_USER_MAX,
         windowSeconds: parsed.RATE_LIMIT_ROOM_JOIN_USER_WINDOW_SECONDS,
+      },
+      pollCreateIp: {
+        max: parsed.RATE_LIMIT_POLL_CREATE_IP_MAX,
+        windowSeconds: parsed.RATE_LIMIT_POLL_CREATE_IP_WINDOW_SECONDS,
+      },
+      pollCreateUser: {
+        max: parsed.RATE_LIMIT_POLL_CREATE_USER_MAX,
+        windowSeconds: parsed.RATE_LIMIT_POLL_CREATE_USER_WINDOW_SECONDS,
+      },
+      pollMutationUser: {
+        max: parsed.RATE_LIMIT_POLL_MUTATION_USER_MAX,
+        windowSeconds: parsed.RATE_LIMIT_POLL_MUTATION_USER_WINDOW_SECONDS,
       },
     },
   };

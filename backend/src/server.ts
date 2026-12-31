@@ -23,6 +23,7 @@ import {
   type VoxoraSocketServer,
 } from './infrastructure/socket/socketServer.js';
 import { createAuthModule } from './modules/auth/auth.module.js';
+import { createPollsModule } from './modules/polls/polls.module.js';
 import { createRoomsModule } from './modules/rooms/rooms.module.js';
 
 export interface ServerDependencies {
@@ -38,6 +39,7 @@ export interface ServerDependencies {
   closeBullMQQueues: typeof closeBullMQQueues;
   createAuthModule: typeof createAuthModule;
   createRoomsModule: typeof createRoomsModule;
+  createPollsModule: typeof createPollsModule;
   createApp: typeof createApp;
   createSocketServer: typeof createSocketServer;
   createHttpServer: (app: Express) => HttpServer;
@@ -56,6 +58,7 @@ const defaultDependencies: ServerDependencies = {
   closeBullMQQueues,
   createAuthModule,
   createRoomsModule,
+  createPollsModule,
   createApp,
   createSocketServer,
   createHttpServer: (app: Express) => createServer(app),
@@ -180,6 +183,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     rateLimiter: authModule.rateLimiter,
   });
 
+  const pollsModule = deps.createPollsModule({
+    env,
+    logger,
+    tokenService: authModule.tokenService,
+    rateLimiter: authModule.rateLimiter,
+    roomMembershipReader: roomsModule.roomRepository,
+  });
+
   const app = deps.createApp({
     env,
     logger,
@@ -187,6 +198,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     checkRedisHealth: () => deps.getRedisHealthStatus(redisClient, Boolean(env.redisUrl)),
     authRouter: authModule.authRouter,
     roomsRouter: roomsModule.roomsRouter,
+    pollsRouter: pollsModule.pollsRouter,
   });
 
   const httpServer = deps.createHttpServer(app);

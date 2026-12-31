@@ -15,6 +15,8 @@ export const TOAST_IDS = {
   AUTH_ERROR: 'voxora-auth-error',
   ROOM_ACTION: 'voxora-room-action',
   ROOM_ERROR: 'voxora-room-error',
+  POLL_ACTION: 'voxora-poll-action',
+  POLL_ERROR: 'voxora-poll-error',
   SESSION_EXPIRED: 'voxora-session-expired',
   NETWORK_ERROR: 'voxora-network-error',
 } as const;

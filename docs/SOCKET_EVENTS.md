@@ -36,16 +36,16 @@ Every connected socket enforces both **per-user** (shared across all active conn
 
 ## Implemented System & Lifecycle Events
 
-| Event | Direction | Purpose / Payload |
-| --- | --- | --- |
-| `connection` / `connect` | Built-in | Authenticated socket established |
-| `disconnect` | Built-in | Socket closed cleanly or dropped |
-| `connect_error` | Client | Handshake rejection or transport failure |
-| `system:error` | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }` |
+| Event                    | Direction        | Purpose / Payload                                               |
+| ------------------------ | ---------------- | --------------------------------------------------------------- |
+| `connection` / `connect` | Built-in         | Authenticated socket established                                |
+| `disconnect`             | Built-in         | Socket closed cleanly or dropped                                |
+| `connect_error`          | Client           | Handshake rejection or transport failure                        |
+| `system:error`           | Server -> Client | `{ code: string, message: string, retryAfterSeconds?: number }` |
 
 ## Pending Feature Events
 
-Product-specific event families (`room:*`, `poll:*`, `vote:*`, `chat:*`, `presence:*`) are intentionally **not** exposed yet and will be added on their respective feature branches.
+Product-specific event families (`room:*`, `poll:*`, `vote:*`, `chat:*`, `presence:*`) are intentionally **not** exposed yet and will be added on their respective feature branches. Neither Room Management (`feat/room-management`) nor Poll Management (`feat/poll-management`) introduces Socket.IO room or poll events.
 
 ## Related Documentation
 

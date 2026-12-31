@@ -26,4 +26,8 @@ export const API_ROUTES = {
   ROOMS_JOIN: '/join',
   ROOMS_BY_ID: '/:roomId',
   ROOMS_LEAVE: '/:roomId/membership/me',
+  ROOM_POLLS: '/:roomId/polls',
+  ROOM_POLL_BY_ID: '/:roomId/polls/:pollId',
+  ROOM_POLL_PUBLISH: '/:roomId/polls/:pollId/publish',
+  ROOM_POLL_CLOSE: '/:roomId/polls/:pollId/close',
 } as const;

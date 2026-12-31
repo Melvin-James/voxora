@@ -118,9 +118,30 @@ Room and membership state live in two separate Mongoose collections behind `Room
   - `{ roomId: 1, userId: 1 }` (`unique: true`) — enforces single membership per user per room and serves `GET /api/v1/rooms/:roomId`, leave checks, and room-prefix counts without a redundant `{ roomId: 1 }` index
   - `{ userId: 1, joinedAt: -1 }` — covers the My Rooms aggregation (`$match: { userId }` -> `$sort: { joinedAt: -1 }`) via index order without in-memory sorting or redundant `{ userId: 1 }` index
 
+## Implemented Poll Management Collection & Schema
+
+### 6. `polls` (`backend/src/modules/polls/models/poll.model.ts`)
+
+| Field                    | Type                                     | Constraints / Notes                                                                                                                                                     |
+| ------------------------ | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_id`                    | `ObjectId`                               | Primary key                                                                                                                                                             |
+| `roomId`                 | `ObjectId`                               | Ref `Room`, required                                                                                                                                                    |
+| `createdBy`              | `ObjectId`                               | Ref `User`, required                                                                                                                                                    |
+| `question`               | `String`                                 | Required, trimmed, 1–200 chars                                                                                                                                          |
+| `options`                | `Array<{ _id: ObjectId, text: String }>` | Bounded 2–10 embedded subdocuments (`text` trimmed 1–100 chars, case-insensitively unique at validation time); preserves retained option `ObjectId`s across draft edits |
+| `status`                 | `String`                                 | Enum `'draft' \| 'active' \| 'closed'`, required, default `'draft'`                                                                                                     |
+| `publishedAt`            | `Date \| null`                           | Default `null`; stamped atomically on `draft -> active` publish                                                                                                         |
+| `closedAt`               | `Date \| null`                           | Default `null`; stamped atomically on `active -> closed` close                                                                                                          |
+| `createdAt`, `updatedAt` | `Date`                                   | Mongoose `timestamps: true`                                                                                                                                             |
+
+- **Indexes & Query Patterns:**
+  - `{ roomId: 1, createdAt: -1, _id: -1 }` — covers unfiltered room poll listing (`GET /api/v1/rooms/:roomId/polls`) sorted newest-first with deterministic `_id` cursor tie-breaking (`IXSCAN` + `LIMIT`, zero blocking sort)
+  - `{ roomId: 1, status: 1, createdAt: -1, _id: -1 }` — covers status-filtered room poll listing (`?status=draft|active|closed`) via pure index scan without scanning non-matching poll states
+- **Concurrency Note:** Lifecycle transitions (`PATCH` on `'draft'` with `'options._id': { $all: retainedIds }`, `publish` on `'draft'` with `'options.1': { $exists: true }`, and `close` on `'active'`) execute as single-document conditional `findOneAndUpdate` operations so concurrent requests cannot violate poll immutability or state transitions without multi-document transactions.
+
 ## Planned Future Collections
 
-- `polls`, `votes`, `messages`, `notification_preferences`, and optional `audit_logs` remain pending their respective feature branches.
+- `votes`, `messages`, `notification_preferences`, and optional `audit_logs` remain pending their respective feature branches.
 
 ## Related Documentation
 
