@@ -169,7 +169,7 @@ const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQue
 export const baseApi = createApi({
   reducerPath: 'api',
   baseQuery: baseQueryWithReauth,
-  tagTypes: ['Health', 'AuthUser', 'Rooms'],
+  tagTypes: ['Health', 'AuthUser', 'Rooms', 'Polls'],
   endpoints: (builder) => ({
     getHealthStatus: builder.query<ApiSuccessResponse<HealthStatusData>, void>({
       query: () => '/health',

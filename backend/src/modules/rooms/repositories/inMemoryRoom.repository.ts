@@ -9,6 +9,7 @@ import {
   type RoomEntity,
   type RoomMemberEntity,
   type RoomRepository,
+  type RoomRole,
   type RoomWithMembershipEntity,
 } from '../rooms.types.js';
 
@@ -184,6 +185,11 @@ export class InMemoryRoomRepository implements RoomRepository {
       },
       membership: cloneMember(membership),
     };
+  }
+
+  public async findMembershipRole(roomId: string, userId: string): Promise<RoomRole | null> {
+    const membership = this.memberships.get(membershipMapKey(roomId, userId));
+    return membership?.role ?? null;
   }
 
   public async joinRoomByCode(input: JoinRoomByCodeInput): Promise<JoinRoomRepoOutcome> {

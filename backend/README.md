@@ -7,7 +7,7 @@ For full engineering standards, SOLID rules, and Request/Response DTO contracts,
 ## Responsibility and Scope
 
 - Expose the versioned HTTP REST API (`/api/v1`) with security headers (`helmet`), configurable `trust proxy`, explicit CORS allowlist (`credentials: true`), cookie parsing (`cookie-parser`), bounded body parsing (`100kb`), request ID correlation logging (with OTP/credential/SMTP redaction), reusable Zod validation, and centralized error handling.
-- Provide complete user registration, **Brevo SMTP email OTP verification**, **forgot-password & single-use password reset**, Argon2id password hashing, JWT access tokens, `HttpOnly` rotating refresh tokens with family reuse detection, Redis `jti`/user revocation, **Redis temporary email OTP storage**, cross-origin CSRF enforcement, **Upstash Redis-backed rate limiting**, and transactional **Room Management** (create, join by CSPRNG `VX-XXXXXX` code, list, inspect, leave).
+- Provide complete user registration, **Brevo SMTP email OTP verification**, **forgot-password & single-use password reset**, Argon2id password hashing, JWT access tokens, `HttpOnly` rotating refresh tokens with family reuse detection, Redis `jti`/user revocation, **Redis temporary email OTP storage**, cross-origin CSRF enforcement, **Upstash Redis-backed rate limiting**, transactional **Room Management** (create, join by CSPRNG `VX-XXXXXX` code, list, inspect, leave), and **Poll Management** (draft creation, draft editing with preserved option IDs, atomic publish/close lifecycle, owner-only mutations, member read access, cursor pagination).
 - Authenticate Socket.IO handshakes using the shared JWT + Redis revocation service and enforce per-user and per-socket event rate limits.
 - Distinguish liveness (`/api/v1/health`, `/live`) from dependency readiness (`/api/v1/health/ready`).
 
@@ -90,7 +90,7 @@ cp .env.example .env
 - `RATE_LIMIT_FAIL_MODE`: `closed` (default, mandatory in `production`) or `memory_fallback` (allowed only in non-production).
 - When `REDIS_URL` is configured (or in `production`) and Redis is unreachable or times out, rate-limited endpoints and token revocation checks **fail closed (`503 SERVICE_UNAVAILABLE`)** so rate limits cannot be bypassed.
 - Bounded `InMemoryRateLimiter` is used only when `REDIS_URL` is unconfigured in `development`/`test` or `RATE_LIMIT_FAIL_MODE=memory_fallback` in non-production.
-- Individual limit/window overrides: `RATE_LIMIT_REGISTER_IP_MAX`/`WINDOW_SECONDS`, `RATE_LIMIT_REGISTER_EMAIL_*`, `RATE_LIMIT_LOGIN_IP_*`, `RATE_LIMIT_LOGIN_EMAIL_*`, `RATE_LIMIT_VERIFY_OTP_IP_*`, `RATE_LIMIT_VERIFY_OTP_EMAIL_*`, `RATE_LIMIT_RESEND_OTP_IP_*`, `RATE_LIMIT_RESEND_OTP_EMAIL_*`, `RATE_LIMIT_REFRESH_IP_*`, `RATE_LIMIT_SENSITIVE_AUTH_*`, `RATE_LIMIT_SOCKET_HANDSHAKE_IP_*`, `RATE_LIMIT_SOCKET_USER_EVENT_*`, `RATE_LIMIT_SOCKET_CONNECTION_EVENT_*`.
+- Individual limit/window overrides: `RATE_LIMIT_REGISTER_IP_MAX`/`WINDOW_SECONDS`, `RATE_LIMIT_REGISTER_EMAIL_*`, `RATE_LIMIT_LOGIN_IP_*`, `RATE_LIMIT_LOGIN_EMAIL_*`, `RATE_LIMIT_VERIFY_OTP_IP_*`, `RATE_LIMIT_VERIFY_OTP_EMAIL_*`, `RATE_LIMIT_RESEND_OTP_IP_*`, `RATE_LIMIT_RESEND_OTP_EMAIL_*`, `RATE_LIMIT_REFRESH_IP_*`, `RATE_LIMIT_SENSITIVE_AUTH_*`, `RATE_LIMIT_SOCKET_HANDSHAKE_IP_*`, `RATE_LIMIT_SOCKET_USER_EVENT_*`, `RATE_LIMIT_SOCKET_CONNECTION_EVENT_*`, `RATE_LIMIT_ROOM_CREATE_IP_*`, `RATE_LIMIT_ROOM_CREATE_USER_*`, `RATE_LIMIT_ROOM_JOIN_IP_*`, `RATE_LIMIT_ROOM_JOIN_USER_*`, `RATE_LIMIT_POLL_CREATE_IP_*`, `RATE_LIMIT_POLL_CREATE_USER_*`, `RATE_LIMIT_POLL_MUTATION_USER_*`.
 
 ## Starting, Testing, and Building
 

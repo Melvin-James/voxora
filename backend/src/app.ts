@@ -21,6 +21,7 @@ export interface CreateAppOptions {
   checkRedisHealth: () => Promise<DependencyStatus>;
   authRouter?: Router;
   roomsRouter?: Router;
+  pollsRouter?: Router;
   configureExtraRoutes?: (app: Express) => void;
 }
 
@@ -32,6 +33,7 @@ export function createApp(options: CreateAppOptions): Express {
     checkRedisHealth,
     authRouter,
     roomsRouter,
+    pollsRouter,
     configureExtraRoutes,
   } = options;
   const app = express();
@@ -79,6 +81,10 @@ export function createApp(options: CreateAppOptions): Express {
 
   if (roomsRouter) {
     app.use(API_ROUTES.ROOMS_BASE, roomsRouter);
+  }
+
+  if (pollsRouter) {
+    app.use(API_ROUTES.ROOMS_BASE, pollsRouter);
   }
 
   if (configureExtraRoutes) {
