@@ -2,7 +2,7 @@ import type { ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { ERROR_CODES } from '../common/constants/errorCodes.js';
 import { HTTP_STATUS } from '../common/constants/httpStatus.js';
-import { AppError } from '../common/errors/AppError.js';
+import { AppError, TooManyRequestsError } from '../common/errors/AppError.js';
 import { sendError } from '../common/responses/apiResponse.js';
 import { formatZodIssues } from '../common/validation/formatZodIssues.js';
 import type { AppLogger } from '../infrastructure/logger/logger.js';
@@ -40,6 +40,10 @@ export function createErrorHandler({
         logger.error({ err, path: req.originalUrl, method: req.method }, err.message);
       } else {
         logger.warn({ code: err.code, path: req.originalUrl, method: req.method }, err.message);
+      }
+
+      if (err instanceof TooManyRequestsError) {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds));
       }
 
       sendError(res, {

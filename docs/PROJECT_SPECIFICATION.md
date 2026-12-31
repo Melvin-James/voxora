@@ -253,6 +253,7 @@ The exact structure may be refined before scaffolding. Avoid duplicating the sam
 - Avoid giant components and deeply nested conditional JSX.
 - Keep business logic out of presentation components where practical.
 - Use accessible semantic HTML, keyboard support, visible focus states, and appropriate ARIA attributes.
+- All user-facing forms and application-level notifications must follow the mandatory frontend validation standards (Section 12.6) and global `react-hot-toast` standards (Section 16.4).
 
 ## 4.2 State management
 
@@ -356,9 +357,9 @@ Each module should contain only the layers it actually needs; do not create empt
 - Services/use cases: implement business rules and orchestrate operations.
 - Repositories: encapsulate MongoDB queries and persistence.
 - Models/schemas: define persistence shape, constraints, and indexes.
-- Validators: validate untrusted input.
+- Validators: validate untrusted HTTP and Socket.IO inputs at system boundaries using explicit DTOs and Zod schemas (Section 12.5 and Section 12.6).
 - Jobs/workers: process asynchronous work with retry and idempotency.
-- Infrastructure: database, Redis, queues, logger, and Socket.IO setup.
+- Infrastructure: database, Redis, queues, logger, rate limiting, transactional email providers, and Socket.IO setup.
 
 Do not create unnecessary interfaces or dependency-injection complexity for every small function. Use abstractions where they provide testability or isolate infrastructure.
 
@@ -556,9 +557,9 @@ Never trust a client-supplied `userId`, role, room membership, or message owners
 - Never store plaintext passwords.
 - Validate email and password inputs.
 - Use generic login errors where appropriate to reduce account enumeration.
-- Add rate limits to login, registration, refresh, password reset, and other sensitive endpoints.
-- Plan email verification and password reset if the product requires real account recovery; do not fake these flows.
-- Do not log passwords, tokens, cookies, or sensitive personal data.
+- Add Redis-backed rate limits to login, registration, email OTP verification/resend, refresh, logout-related endpoints, password reset, and other sensitive endpoints, returning `429 Too Many Requests` with `Retry-After` and failing closed safely in production (see [ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
+- Any feature involving user registration or other explicitly verified identities must implement the verification requirements documented in the relevant feature specification end-to-end (for example, registration email OTP verification via the transactional email abstraction before establishing an authenticated session); never fake verification flows or authenticate unverified accounts as verified.
+- Do not log passwords, OTPs, SMTP credentials, tokens, cookies, or sensitive personal data.
 
 ---
 
@@ -845,6 +846,58 @@ Use consistent, descriptive DTO names, for example:
 
 Apply these naming conventions consistently across modules and shared response contracts.
 
+## 12.6 Validation and verification standards (mandatory)
+
+### 12.6.1 Mandatory frontend validation standards
+
+- All user-facing forms must implement client-side validation before submission.
+- Use **Zod** for validation schemas and **React Hook Form** for form state, field registration, and submission handling.
+- Validation must cover required fields, types, formats, length constraints, allowed values, and cross-field rules where relevant.
+- Validate email addresses properly (syntax, whitespace trimming, and length limits).
+- Validate passwords against the documented application password policy and validate password confirmation against the original password.
+- Validate numeric inputs and boundaries, dates, identifiers, OTP formats, and domain-specific inputs where applicable.
+- Display clear, human-readable field-level validation messages visually and programmatically associated with their corresponding form controls.
+- Invalid forms must not submit.
+- Disable or lock submission while a request is in progress to prevent duplicate submissions.
+- Server-side validation must remain authoritative; never trust frontend validation as a security boundary.
+- Avoid duplicating complex business rules across multiple places where a shared contract or schema strategy is practical.
+- Never display raw technical exceptions, stack traces, or internal error payloads to users.
+- Ensure validation errors are accessible (`aria-invalid`, `aria-describedby`, `role="alert"` or live status where appropriate) and keyboard-friendly.
+
+### 12.6.2 Mandatory backend validation standards
+
+- Every incoming HTTP request and Socket.IO event payload must be validated server-side.
+- Use **Zod** for request validation across request body, route parameters, query parameters, and relevant headers/cookies.
+- Use the existing reusable validation middleware (`validateRequest` + `getValidatedRequest`) and explicit Request DTOs and Response DTOs (Section 12.5).
+- Reject malformed, missing, unexpected, or invalid input explicitly (including strict object validation where unknown keys are forbidden).
+- Validate type, format, length, range, enum values, and domain constraints.
+- Apply normalization consistently at boundaries—especially lowercasing and trimming email addresses and canonicalizing identifiers before persistence, lookup, or rate-limit keying.
+- Never trust client-supplied user IDs, ownership claims, roles, permissions, or authorization flags.
+- Perform authorization and ownership checks separately from input validation.
+- Never expose database errors, stack traces, internal implementation details, OTPs, or secret values.
+- Return consistent API error envelopes (`ApiErrorResponseDto`) and meaningful error codes.
+- Keep business validation in the appropriate service/domain layer rather than exclusively in controllers.
+- Cover valid input, invalid input, and boundary conditions with automated unit and integration tests.
+- Validate uploaded files and other non-JSON inputs explicitly if those features are introduced later.
+- Protect sensitive endpoints (authentication, OTP verification/resend, refresh, and mutations) against abuse with Redis-backed rate limits.
+
+### 12.6.3 Frontend and backend validation consistency
+
+- Frontend and backend validation rules must remain consistent; backend validation is the final authority.
+- Frontend Zod schemas should mirror backend constraints where appropriate.
+- Validation rules (such as display name limits, password rules, and OTP format/length) must be explicit and documented.
+- Do not rely on browser-native HTML validation alone (`noValidate` on React Hook Form forms when handled by Zod).
+- Avoid vague messages such as `"Invalid input"` when a safer, more specific explanation can be provided without weakening anti-enumeration rules.
+- Return structured validation error details (`error.details` entries with `location`, `path`, and `message`) that the frontend can map directly to individual form fields.
+- Handle both field-level and general API validation errors cleanly across forms and tests.
+- Cover validation consistency and error mapping with automated tests.
+
+### 12.6.4 Verified identity and verification-flow mandate
+
+- Features involving user registration or other explicitly verified identities must implement the verification requirements documented in the relevant feature specification end-to-end.
+- Unverified identities must not be treated as verified accounts or issued authenticated sessions prior to completing verification.
+- Verification secrets (such as email OTPs) must never be persisted in plaintext, logged, or exposed in API responses, and delivery failures must never be silently treated as verification success.
+
 ---
 
 # 13. Testing strategy — from the beginning
@@ -1009,6 +1062,43 @@ Define:
 - Responsive layout rules.
 
 Check color contrast and keyboard accessibility. The final visual identity should be approved before implementing all screens.
+
+## 16.4 Global toast notification standards (mandatory)
+
+Voxora uses **React Hot Toast (`react-hot-toast`)** as its consistent application-level toast notification system.
+
+### Configuration and placement
+
+- Mount **exactly one** global `<Toaster />` at the application root (`AppProviders`).
+- Configure its position as **`top-center`** (`position="top-center"`).
+- Do not create separate independent `<Toaster />` instances inside individual pages, layouts, or feature components.
+- Style notifications consistently using Voxora design tokens (`surface`, `ink`, `line`, `brand`, `success`, `danger`, `warning`), accessible contrast, and responsive widths usable on mobile and desktop viewports.
+
+### Usage and hygiene rules
+
+- Support success (`toast.success`), error (`toast.error`), loading (`toast.loading`), and informational (`toast`) notifications as appropriate.
+- Use concise, meaningful, human-readable messages; never expose stack traces, raw exceptions, tokens, OTPs, passwords, or internal server details in toast notifications.
+- Prevent duplicate notifications for the same action or single API failure (use centralized error handling and/or stable toast IDs where appropriate).
+- Never display a success toast when an operation has failed.
+- Do not show success toasts for every routine background query or silent session refresh.
+- Use inline field-level validation messages for form field errors—never fire a toast for every invalid input field.
+- Use toasts for meaningful action outcomes and application-level feedback; use loading toasts only for longer operations where UX benefits, and dismiss or update them cleanly upon completion.
+- Handle API/network errors centrally where appropriate while allowing feature-specific overrides when needed, and avoid showing both an identical inline general error banner and an identical toast for the same event unless UX clearly requires both.
+
+### Notification behavior reference
+
+| Scenario | Expected notification behavior |
+| --- | --- |
+| Successful registration submission | Success/informational toast confirming verification code was sent |
+| OTP sent or resent successfully | Success toast (without revealing the code) |
+| OTP verified | Success toast confirming verification and sign-in |
+| Login successful | Success toast |
+| Logout / logout-all successful | Informational or success toast |
+| Profile or settings updated | Success toast |
+| API or network failure | Concise error toast (deduplicated) |
+| Session expired during active session | Appropriate session-expiry notification |
+| Form field invalid | Inline field-level validation message (no per-field toast) |
+| Background data refresh / silent restore | No toast on routine silent refresh |
 
 ---
 
@@ -1267,15 +1357,16 @@ This document establishes standards, but it intentionally does not pretend every
 1. Final product name, domain, logo, and visual identity.
 2. Final frontend styling/component library. **Partially decided:** Tailwind CSS ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and Radix UI ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)) are accepted; icon library and final visual identity remain pending.
 3. Mongoose versus native MongoDB driver. **Decided:** Mongoose ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
-4. Redis provider/client and queue/stream approach. **Partially decided:** `node-redis` ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and BullMQ ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)) are accepted; managed Redis provider selection and persistence SLA remain pending.
+4. Redis provider/client and queue/stream approach. **Partially decided:** `node-redis` ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and BullMQ ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)) are accepted; managed Upstash Redis is configured for rate limiting, token revocation, and ephemeral state, while vote-queue persistence SLA remains pending voting design.
 5. Exact vote durability and acknowledgement contract. **Baseline defined, final contract pending:** See [ADR 0009](./ADR/0009-vote-acknowledgement-and-durability-strategy.md).
 6. Poll vote-change and anonymous-voting rules.
 7. Room privacy, invitations, roles, and moderation rules.
-8. JWT cookie strategy and CSRF mechanism for the actual Vercel/Render domains. **Baseline defined, final parameters pending:** See [ADR 0008](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md).
+8. JWT cookie strategy and CSRF mechanism for the actual Vercel/Render domains. **Decided:** See [ADR 0008](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md) (`Accepted`).
 9. Chat deletion/retention policy.
 10. Error tracking and metrics provider.
 11. CI deployment gates and rollback process.
 12. Load-test targets and what “thousands of users” means for this application.
+13. Transactional email delivery and Redis-backed auth rate limiting. **Decided:** Nodemailer + Brevo SMTP relay and centralized `node-redis` Lua rate limiting ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
 
 Testing stacks are also documented in [ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md) (Vitest + Supertest) and [ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md) (Vitest + React Testing Library + MSW + Playwright).
 

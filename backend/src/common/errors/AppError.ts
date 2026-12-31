@@ -26,10 +26,10 @@ export class AppError extends Error {
 }
 
 export class BadRequestError extends AppError {
-  constructor(message = 'Bad request', details?: unknown) {
+  constructor(message = 'Bad request', details?: unknown, code: string = ERROR_CODES.BAD_REQUEST) {
     super(message, {
       statusCode: HTTP_STATUS.BAD_REQUEST,
-      code: ERROR_CODES.BAD_REQUEST,
+      code,
       details,
     });
   }
@@ -45,6 +45,30 @@ export class ValidationError extends AppError {
   }
 }
 
+export class UnauthorizedError extends AppError {
+  constructor(
+    message = 'Authentication required',
+    code: string = ERROR_CODES.UNAUTHORIZED,
+    details?: unknown,
+  ) {
+    super(message, {
+      statusCode: HTTP_STATUS.UNAUTHORIZED,
+      code,
+      details,
+    });
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = 'Access denied', code: string = ERROR_CODES.FORBIDDEN, details?: unknown) {
+    super(message, {
+      statusCode: HTTP_STATUS.FORBIDDEN,
+      code,
+      details,
+    });
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = 'Resource not found') {
     super(message, {
@@ -54,11 +78,48 @@ export class NotFoundError extends AppError {
   }
 }
 
+export class ConflictError extends AppError {
+  constructor(
+    message = 'Resource conflict',
+    code: string = ERROR_CODES.CONFLICT,
+    details?: unknown,
+  ) {
+    super(message, {
+      statusCode: HTTP_STATUS.CONFLICT,
+      code,
+      details,
+    });
+  }
+}
+
+export class TooManyRequestsError extends AppError {
+  public readonly retryAfterSeconds: number;
+
+  constructor(
+    message = 'Too many requests. Please try again later.',
+    retryAfterSeconds = 60,
+    code: string = ERROR_CODES.TOO_MANY_REQUESTS,
+    details?: unknown,
+  ) {
+    const normalizedRetryAfter = Math.max(1, Math.ceil(retryAfterSeconds));
+    super(message, {
+      statusCode: HTTP_STATUS.TOO_MANY_REQUESTS,
+      code,
+      details: details ?? { retryAfterSeconds: normalizedRetryAfter },
+    });
+    this.retryAfterSeconds = normalizedRetryAfter;
+  }
+}
+
 export class ServiceUnavailableError extends AppError {
-  constructor(message = 'Service temporarily unavailable', details?: unknown) {
+  constructor(
+    message = 'Service temporarily unavailable',
+    details?: unknown,
+    code: string = ERROR_CODES.SERVICE_UNAVAILABLE,
+  ) {
     super(message, {
       statusCode: HTTP_STATUS.SERVICE_UNAVAILABLE,
-      code: ERROR_CODES.SERVICE_UNAVAILABLE,
+      code,
       details,
     });
   }

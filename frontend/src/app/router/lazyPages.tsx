@@ -9,6 +9,22 @@ const NotFoundPage = lazy(() =>
   import('@/pages/NotFoundPage').then((module) => ({ default: module.NotFoundPage })),
 );
 
+const RegisterPage = lazy(() =>
+  import('@/pages/RegisterPage').then((module) => ({ default: module.RegisterPage })),
+);
+
+const VerifyEmailPage = lazy(() =>
+  import('@/pages/VerifyEmailPage').then((module) => ({ default: module.VerifyEmailPage })),
+);
+
+const LoginPage = lazy(() =>
+  import('@/pages/LoginPage').then((module) => ({ default: module.LoginPage })),
+);
+
+const DashboardPage = lazy(() =>
+  import('@/pages/DashboardPage').then((module) => ({ default: module.DashboardPage })),
+);
+
 export function LazyStatusPage() {
   return (
     <Suspense fallback={<RouteFallback />}>
@@ -21,6 +37,38 @@ export function LazyNotFoundPage() {
   return (
     <Suspense fallback={<RouteFallback />}>
       <NotFoundPage />
+    </Suspense>
+  );
+}
+
+export function LazyRegisterPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <RegisterPage />
+    </Suspense>
+  );
+}
+
+export function LazyVerifyEmailPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <VerifyEmailPage />
+    </Suspense>
+  );
+}
+
+export function LazyLoginPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <LoginPage />
+    </Suspense>
+  );
+}
+
+export function LazyDashboardPage() {
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <DashboardPage />
     </Suspense>
   );
 }

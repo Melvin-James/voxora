@@ -1,7 +1,18 @@
-import { http, HttpResponse } from 'msw/http';
+import { http, HttpResponse } from 'msw';
+
+export const API_BASE = 'http://localhost:4000/api/v1';
+
+export const mockAuthenticatedUser = {
+  id: 'user-123',
+  email: 'alex@example.com',
+  displayName: 'Alex Rivera',
+  emailVerified: true,
+  status: 'active' as const,
+  createdAt: '2026-12-30T00:00:00.000Z',
+};
 
 export const handlers = [
-  http.get('http://localhost:4000/api/v1/health', () => {
+  http.get(`${API_BASE}/health`, () => {
     return HttpResponse.json({
       success: true,
       message: 'Service is healthy',
@@ -13,5 +24,28 @@ export const handlers = [
         timestamp: '2026-12-29T00:00:00.000Z',
       },
     });
+  }),
+
+  http.get(`${API_BASE}/auth/csrf`, () => {
+    return HttpResponse.json({
+      success: true,
+      message: 'CSRF token issued',
+      data: {
+        csrfToken: 'msw-csrf-token',
+      },
+    });
+  }),
+
+  http.post(`${API_BASE}/auth/refresh`, () => {
+    return HttpResponse.json(
+      {
+        success: false,
+        message: 'Refresh session is missing',
+        error: {
+          code: 'TOKEN_INVALID',
+        },
+      },
+      { status: 401 },
+    );
   }),
 ];

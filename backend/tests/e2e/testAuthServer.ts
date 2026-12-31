@@ -1,0 +1,119 @@
+import { createServer } from 'node:http';
+import { createApp } from '../../src/app.js';
+import { validateEnv } from '../../src/config/env.js';
+import { MockEmailProvider } from '../../src/infrastructure/email/mockEmailProvider.js';
+import { createLogger } from '../../src/infrastructure/logger/logger.js';
+import { InMemoryRateLimiter } from '../../src/infrastructure/rateLimit/inMemoryRateLimiter.js';
+import { createSocketServer } from '../../src/infrastructure/socket/socketServer.js';
+import { createAuthModule } from '../../src/modules/auth/auth.module.js';
+import {
+  InMemoryEmailOtpRepository,
+  InMemoryRefreshSessionRepository,
+  InMemoryUserRepository,
+} from '../../src/modules/auth/repositories/inMemoryAuth.repositories.js';
+import { InMemoryTokenRevocationStore } from '../../src/modules/auth/services/tokenRevocation.service.js';
+
+/**
+ * Isolated test-only server harness for Playwright E2E tests.
+ * Uses in-memory repositories and MockEmailProvider so E2E tests verify
+ * real HTTP cookies, CSRF, JWTs, and Socket.IO without production credentials.
+ */
+async function main() {
+  let timeOffsetMs = 0;
+  const nowFn = () => new Date(Date.now() + timeOffsetMs);
+
+  const env = validateEnv({
+    NODE_ENV: 'test',
+    APP_NAME: 'voxora-e2e-backend',
+    HOST: '127.0.0.1',
+    PORT: '4000',
+    LOG_LEVEL: 'silent',
+    CORS_ORIGIN: 'http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173',
+  });
+
+  const logger = createLogger({ appName: env.appName, level: env.logLevel });
+  const userRepository = new InMemoryUserRepository();
+  const emailOtpRepository = new InMemoryEmailOtpRepository();
+  const refreshSessionRepository = new InMemoryRefreshSessionRepository();
+  const tokenRevocationStore = new InMemoryTokenRevocationStore();
+  const emailProvider = new MockEmailProvider();
+  const rateLimiter = new InMemoryRateLimiter({ nowFn: () => Date.now() + timeOffsetMs });
+
+  const authModule = createAuthModule({
+    env,
+    logger,
+    redisClient: null,
+    userRepository,
+    emailOtpRepository,
+    refreshSessionRepository,
+    tokenRevocationStore,
+    rateLimiter,
+    emailProvider,
+    nowFn,
+  });
+
+  const app = createApp({
+    env,
+    logger,
+    checkMongoHealth: async () => ({ status: 'up' }),
+    checkRedisHealth: async () => ({ status: 'up' }),
+    authRouter: authModule.authRouter,
+    configureExtraRoutes: (expressApp) => {
+      expressApp.get('/__test/health', (_req, res) => {
+        res.status(200).json({ ok: true });
+      });
+
+      expressApp.post('/__test/reset', (_req, res) => {
+        userRepository.clear();
+        emailOtpRepository.clear();
+        refreshSessionRepository.clear();
+        tokenRevocationStore.clear();
+        emailProvider.clear();
+        rateLimiter.clear();
+        timeOffsetMs = 0;
+        res.status(200).json({ reset: true });
+      });
+
+      expressApp.get('/__test/latest-otp', (req, res) => {
+        const email = typeof req.query.email === 'string' ? req.query.email : '';
+        const latest = emailProvider.getLatestForEmail(email);
+        if (!latest) {
+          res.status(404).json({ error: 'No OTP captured for email' });
+          return;
+        }
+        res.status(200).json({ otp: latest.otp });
+      });
+
+      expressApp.post('/__test/advance-time', (req, res) => {
+        const seconds = Number((req.body as { seconds?: unknown })?.seconds ?? 0);
+        if (Number.isFinite(seconds) && seconds > 0) {
+          timeOffsetMs += seconds * 1000;
+        }
+        res.status(200).json({ timeOffsetMs });
+      });
+    },
+  });
+
+  const httpServer = createServer(app);
+  const io = createSocketServer(httpServer, {
+    corsOrigins: env.corsOrigins,
+    logger,
+    tokenService: authModule.tokenService,
+    socketRateLimiter: authModule.socketRateLimiter,
+  });
+
+  await new Promise<void>((resolve) => {
+    httpServer.listen(env.port, () => resolve());
+  });
+
+  const shutdown = () => {
+    io.close(() => {
+      httpServer.close(() => process.exit(0));
+    });
+  };
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+void main();

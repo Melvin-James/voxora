@@ -3,19 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.js';
 import { ERROR_CODES } from '../../src/common/constants/errorCodes.js';
 import type { DependencyStatus } from '../../src/common/types/api.js';
-import type { AppEnv } from '../../src/config/env.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
+import { createTestEnv } from '../helpers/testEnv.js';
 
-const baseTestEnv: AppEnv = {
-  nodeEnv: 'test',
-  appName: 'voxora-backend-test',
-  host: '127.0.0.1',
-  port: 4000,
-  logLevel: 'silent',
-  shutdownTimeoutMs: 5000,
-  trustProxy: false,
-  corsOrigins: ['http://localhost:5173'],
-};
+const baseTestEnv = createTestEnv();
 
 function buildTestApp(
   mongoStatus: DependencyStatus = { status: 'up' },

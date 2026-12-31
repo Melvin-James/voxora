@@ -1,44 +1,53 @@
 # Voxora Architecture Overview
 
-This document summarizes the scaffolded architecture and settled baseline decisions for **Voxora**.
+This document summarizes the implemented architecture and settled baseline decisions for **Voxora**.
 
-For the authoritative engineering baseline, non-functional requirements, and remaining open decisions, see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
+For the authoritative engineering baseline and standards, see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
 
 ## Architecture Overview
 
 Voxora is structured as a TypeScript full-stack web application with explicit client/server boundaries:
 
-- **Frontend (`frontend/`):** React + TypeScript SPA built with Vite, styled with **Tailwind CSS** ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and **Radix UI** primitives ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)), managed via Redux Toolkit and RTK Query, and planned for deployment on **Vercel**.
-- **Backend (`backend/`):** Node.js + Express + Socket.IO modular monolith server, planned for deployment on **Render**.
+- **Frontend (`frontend/`):** React 19 + TypeScript SPA built with Vite 8, styled with **Tailwind CSS** ([ADR 0004](./ADR/0004-frontend-styling-tailwind-css.md)) and **Radix UI** primitives ([ADR 0005](./ADR/0005-accessible-component-primitives-radix-ui.md)), validated with **React Hook Form + Zod**, notified via a single global top-center **React Hot Toast** `<Toaster />`, managed via **Redux Toolkit & RTK Query**, and planned for deployment on **Vercel**.
+- **Backend (`backend/`):** Node.js + Express 5 + Socket.IO modular monolith server, planned for deployment on **Render**.
 - **Primary Durable Database:** **MongoDB Atlas** accessed through **Mongoose** ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
-- **Redis & Background Jobs:** Managed Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) and **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
+- **Redis & Background Jobs:** Managed Upstash Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) for centralized rate limiting and JWT revocation, plus **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
+- **Transactional Email:** **Nodemailer** over **Brevo SMTP relay** (`smtp-relay.brevo.com:587`, STARTTLS) isolated behind the `EmailProvider` abstraction ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
 
-## Modular Monolith Approach
+## Modular Monolith Backend Architecture
 
-The backend uses a **modular monolith** architecture:
+Layout under `backend/src/`:
 
-- Keeps transport, business rules, and persistence separated cleanly while matching the initial single-service Render deployment model.
-- Current scaffold layout under `backend/src/`:
-  - `config/env.ts` — Zod-validated startup configuration.
-  - `common/` — HTTP status codes, centralized API routes & error codes, typed `AppError` hierarchy, standardized `sendSuccess`/`sendError` response helpers, shared DTO types, and reusable Zod `validateRequest` middleware.
-  - `database/mongodb/` & `database/redis/` — Mongoose and `node-redis` connection lifecycle and readiness probe modules.
-  - `infrastructure/` — Pino structured logger, BullMQ `node-redis` queue integration, and Socket.IO server boundary.
-  - `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler.
-  - `modules/health/` — Liveness (`GET /api/v1/health`, `GET /api/v1/health/live`) and dependency readiness (`GET /api/v1/health/ready`) endpoints with explicit DTOs and injected probes.
-  - `app.ts` & `server.ts` — Separates Express app creation (testable directly via Supertest) from HTTP/Socket.IO server startup and graceful shutdown.
+- `config/env.ts` — Zod-validated startup configuration (HTTP, CORS, MongoDB, Redis, JWT/OTP/CSRF/Cookie, Brevo SMTP, and rate-limit settings).
+- `common/` — HTTP constants, centralized API routes & error codes, typed `AppError` hierarchy (`UnauthorizedError`, `ForbiddenError`, `ConflictError`, `TooManyRequestsError`, `ServiceUnavailableError`), standardized `sendSuccess`/`sendError` envelopes, email normalization/masking utilities, and Zod `validateRequest` middleware.
+- `database/` — `mongooseClient.ts` and `redisClient.ts` (Upstash TLS-compatible `node-redis` lifecycle & readiness probes).
+- `infrastructure/`:
+  - `logger/` — Pino structured logger redacting credentials, cookies, tokens, OTPs, and SMTP secrets.
+  - `email/` — `EmailProvider` contract, HTML/plain-text Voxora OTP template, `BrevoSmtpEmailProvider`, and `MockEmailProvider`.
+  - `rateLimit/` — Atomic Lua `RedisRateLimiter` (`node-redis`), bounded `InMemoryRateLimiter` (non-prod unconfigured Redis only), Express `createRateLimitMiddleware` (IP + normalized email + user buckets with `Retry-After`), and `SocketRateLimiter` (handshake IP, per-user, per-socket).
+  - `queue/` — BullMQ `node-redis` integration.
+  - `socket/` — Authenticated Socket.IO server (`createSocketServer`) enforcing origin checks, shared `TokenService` JWT + Redis revocation verification, and event rate limits.
+- `middleware/` — Request ID correlation logging (`pino-http`), 404 handler, and centralized Express error handler (`Retry-After` on `429`).
+- `modules/health/` — Liveness and readiness probes.
+- `modules/auth/` — Complete authentication, email OTP verification, refresh-token rotation with reuse detection, `logout`/`logout-all`, CSRF middleware, and Mongoose + repository abstractions.
 
-Domain feature modules (`auth`, `users`, `rooms`, `polls`, `votes`, `chat`, `notifications`) have not been implemented yet and will be added on dedicated feature branches.
+Domain feature modules (`rooms`, `polls`, `votes`, `chat`, `notifications`) remain pending future feature branches.
 
-## Frontend / Backend Separation
+## Frontend Architecture
 
-- **Frontend (`frontend/src/`):** Organized with Atomic Design UI layers (`components/atoms`, `molecules`, `organisms`, `templates`), `layouts/`, lazy-loaded `pages/`, `app/` (`config`, `providers`, `router`, `store`), `services/api/` (RTK Query `baseApi`), and `services/socket/` (Socket.IO Client boundary with `autoConnect: false`).
-- **Backend (`backend/src/`):** Owns configuration validation, security headers (`helmet`), explicit CORS allowlisting (`credentials: true`), dependency readiness probes, and future authentication, authorization, and persistence rules.
-- Cross-origin auth/CSRF mechanics and vote acknowledgement/durability boundaries are documented at baseline level in [ADR 0008](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md) and [ADR 0009](./ADR/0009-vote-acknowledgement-and-durability-strategy.md) and require final approval before implementing those features.
+Layout under `frontend/src/`:
+
+- `app/` — Zod-validated `VITE_*` config, `AppProviders` (Redux `Provider`, `AuthBootstrap`, single global `top-center` `<Toaster />`), lazy-loaded `router` with `ProtectedRoute` and `GuestOnlyRoute` guards, and Redux `store` (`authSlice`, `uiSlice`, `baseApi`).
+- `components/` — Atomic Design UI components (`Button`, `Badge`, `Input`, `PasswordInput`, `RouteFallback`, `FormField`, `ArchitectureDialog`, `AppHeader`, `PageContainer`).
+- `features/auth/` — `authSlice` (strictly in-memory `accessToken`, `csrfToken`, and transient `pendingVerification`), `authApi` (RTK Query endpoints + session restore), `authSchemas` (Zod schemas matching backend policy), `apiError` field-mapping helpers, and route guards.
+- `services/api/baseApi.ts` — Centralized `fetchBaseQuery` (`credentials: 'include'`, Bearer + CSRF header injection, and `WeakMap`-scoped async refresh mutex on eligible `401` responses).
+- `services/socket/` & `hooks/useAuthenticatedSocket.ts` — Lazy `autoConnect: false` Socket.IO client connecting only when authenticated and disconnecting cleanly on logout.
+- `pages/` — `LandingPage`, `StatusPage`, `RegisterPage`, `VerifyEmailPage`, `LoginPage`, `DashboardPage`, and `NotFoundPage`.
 
 ## Testing Foundations
 
-- **Backend ([ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md)):** Vitest + Supertest (`backend/tests/unit/`, `backend/tests/integration/`), verifying env validation, centralized error handling, and health/readiness endpoints without requiring live external databases.
-- **Frontend ([ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md)):** Vitest + React Testing Library + MSW (`msw/node` + `msw/http`), plus Playwright configuration and smoke test (`frontend/tests/e2e/`).
+- **Backend ([ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md)):** Vitest + Supertest + `socket.io-client`.
+- **Frontend ([ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md)):** Vitest + React Testing Library + MSW (`msw/node`) + Playwright Chromium E2E tests (`frontend/tests/e2e/`).
 
 ## Related Documentation & ADRs
 
@@ -46,13 +55,6 @@ Domain feature modules (`auth`, `users`, `rooms`, `polls`, `votes`, `chat`, `not
 - [Database Design](./DATABASE_DESIGN.md)
 - [API Documentation](./API_DOCUMENTATION.md)
 - [Socket.IO Events](./SOCKET_EVENTS.md)
-- [Architecture Decision Records (ADRs)](./ADR/README.md)
-  - [ADR 0001 — Mongoose](./ADR/0001-mongodb-access-layer-mongoose.md)
-  - [ADR 0002 — node-redis](./ADR/0002-redis-client-node-redis.md)
-  - [ADR 0003 — BullMQ](./ADR/0003-background-job-processing-bullmq.md)
-  - [ADR 0004 — Tailwind CSS](./ADR/0004-frontend-styling-tailwind-css.md)
-  - [ADR 0005 — Radix UI](./ADR/0005-accessible-component-primitives-radix-ui.md)
-  - [ADR 0006 — Backend Testing](./ADR/0006-backend-testing-vitest-supertest.md)
-  - [ADR 0007 — Frontend Testing](./ADR/0007-frontend-testing-vitest-rtl-msw.md)
-  - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
-  - [ADR 0009 — Vote Durability Strategy](./ADR/0009-vote-acknowledgement-and-durability-strategy.md)
+- [Authentication Implementation Report](./reports/AUTH_IMPLEMENTATION_REPORT.md)
+- [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
+- [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
