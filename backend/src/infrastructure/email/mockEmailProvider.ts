@@ -30,7 +30,7 @@ export class MockEmailProvider implements EmailProvider {
   public readonly sentEmails: CapturedEmailMessage[] = [];
   private failureMessage: string | null = null;
 
-  public failNextWith(message = 'Simulated SMTP delivery failure'): void {
+  public failNextWith(message = 'Simulated email delivery failure'): void {
     this.failureMessage = message;
   }
 

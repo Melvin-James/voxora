@@ -1366,7 +1366,7 @@ This document establishes standards, but it intentionally does not pretend every
 10. Error tracking and metrics provider.
 11. CI deployment gates and rollback process.
 12. Load-test targets and what “thousands of users” means for this application.
-13. Transactional email delivery, Redis-backed auth rate limiting, and temporary email OTP storage. **Decided:** Nodemailer + Brevo SMTP relay and centralized `node-redis` Lua rate limiting ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)), with temporary email OTP challenges stored in Redis via atomic Lua scripts ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)).
+13. Transactional email delivery, Redis-backed auth rate limiting, and temporary email OTP storage. **Decided:** Brevo Transactional Email HTTPS API via native `fetch` ([ADR 0014](./ADR/0014-brevo-http-api-transactional-email.md), superseding Nodemailer/SMTP in [ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)), centralized `node-redis` Lua rate limiting ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)), and temporary email OTP challenges stored in Redis via atomic Lua scripts ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)).
 
 Testing stacks are also documented in [ADR 0006](./ADR/0006-backend-testing-vitest-supertest.md) (Vitest + Supertest) and [ADR 0007](./ADR/0007-frontend-testing-vitest-rtl-msw.md) (Vitest + React Testing Library + MSW + Playwright).
 

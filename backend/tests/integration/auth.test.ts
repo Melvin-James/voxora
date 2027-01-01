@@ -1,8 +1,9 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.js';
 import { ERROR_CODES } from '../../src/common/constants/errorCodes.js';
 import type { AppEnv } from '../../src/config/env.js';
+import { BREVO_TRANSACTIONAL_EMAIL_API_URL } from '../../src/infrastructure/email/brevoHttpEmailProvider.js';
 import { MockEmailProvider } from '../../src/infrastructure/email/mockEmailProvider.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
 import { InMemoryRateLimiter } from '../../src/infrastructure/rateLimit/inMemoryRateLimiter.js';
@@ -988,5 +989,217 @@ describe('Auth & Email OTP HTTP Integration', () => {
     expect(rlReset.status).toBe(429);
     expect(rlReset.headers['retry-after']).toBeDefined();
     expect(rlReset.body.error.code).toBe(ERROR_CODES.RATE_LIMIT_EXCEEDED);
+  });
+
+  it('wires BrevoHttpEmailProvider by default when env.email is configured and handles registration, resend, and password-reset flows over mocked fetch', async () => {
+    let nowMs = 1_770_000_000_000;
+    const baseEnv = createTestEnv();
+    const apiKey = 'xkeysib-integration-secret-key';
+    const env = createTestEnv({
+      nodeEnv: 'production',
+      corsOrigins: ['https://app.voxora.example'],
+      auth: {
+        ...baseEnv.auth,
+        cookieSecure: true,
+        cookieSameSite: 'none',
+        otpResendCooldownSeconds: 30,
+      },
+      email: {
+        brevoApiKey: apiKey,
+        fromName: 'Voxora',
+        fromAddress: 'anti26886@gmail.com',
+        requestTimeoutMs: 5000,
+      },
+      rateLimit: {
+        ...baseEnv.rateLimit,
+        failMode: 'closed',
+        registerIp: { max: 50, windowSeconds: 900 },
+        registerEmail: { max: 20, windowSeconds: 900 },
+        resendOtpIp: { max: 50, windowSeconds: 900 },
+        resendOtpEmail: { max: 20, windowSeconds: 900 },
+        verifyOtpIp: { max: 50, windowSeconds: 900 },
+        verifyOtpEmail: { max: 20, windowSeconds: 900 },
+      },
+    });
+    const logger = createLogger({ appName: env.appName, level: 'silent' });
+    const userRepository = new InMemoryUserRepository();
+    const otpStore = new InMemoryOtpStore({ nowFn: () => nowMs });
+    const passwordResetGrantStore = new InMemoryPasswordResetGrantStore({ nowFn: () => nowMs });
+    const refreshSessionRepository = new InMemoryRefreshSessionRepository();
+    const tokenRevocationStore = new InMemoryTokenRevocationStore();
+    const rateLimiter = new InMemoryRateLimiter({ nowFn: () => nowMs });
+
+    const dispatchedEmails: Array<{
+      url: string;
+      headers: unknown;
+      body: {
+        sender: { email: string; name?: string };
+        to: Array<{ email: string; name?: string }>;
+        subject: string;
+        htmlContent: string;
+        textContent: string;
+      };
+    }> = [];
+    let nextFailureResponse: (() => Promise<Response>) | null = null;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (nextFailureResponse) {
+        const handler = nextFailureResponse;
+        nextFailureResponse = null;
+        return handler();
+      }
+
+      const parsedBody = JSON.parse(
+        String(init?.body),
+      ) as (typeof dispatchedEmails)[number]['body'];
+      dispatchedEmails.push({
+        url: String(input),
+        headers: init?.headers,
+        body: parsedBody,
+      });
+
+      return new Response(
+        JSON.stringify({ messageId: `<brevo-auth-int-${dispatchedEmails.length}@brevo.test>` }),
+        {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    });
+
+    try {
+      // Missing env.email in production must refuse silent fallback
+      expect(() =>
+        createAuthModule({
+          env: createTestEnv({ nodeEnv: 'production', email: undefined }),
+          logger,
+          redisClient: null,
+          userRepository,
+          otpStore,
+          passwordResetGrantStore,
+          refreshSessionRepository,
+          tokenRevocationStore,
+          rateLimiter,
+        }),
+      ).toThrow(/Brevo HTTP email configuration/);
+
+      const authModule = createAuthModule({
+        env,
+        logger,
+        redisClient: null,
+        userRepository,
+        otpStore,
+        passwordResetGrantStore,
+        refreshSessionRepository,
+        tokenRevocationStore,
+        rateLimiter,
+        nowFn: () => new Date(nowMs),
+      });
+
+      const app = createApp({
+        env,
+        logger,
+        checkMongoHealth: async () => ({ status: 'up' }),
+        checkRedisHealth: async () => ({ status: 'up' }),
+        authRouter: authModule.authRouter,
+      });
+
+      // 1. Provider authentication failure during registration -> 503 EMAIL_DELIVERY_FAILED without leaking secrets
+      nextFailureResponse = async () =>
+        new Response(JSON.stringify({ code: 'unauthorized', message: 'Key not found in Brevo' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+
+      const failedRegRes = await request(app).post('/api/v1/auth/register').send({
+        displayName: 'Brevo User',
+        email: 'brevo.http@example.com',
+        password: 'StrongPassword!1',
+        confirmPassword: 'StrongPassword!1',
+      });
+      expect(failedRegRes.status).toBe(503);
+      expect(failedRegRes.body).toEqual({
+        success: false,
+        message: 'Unable to deliver verification email',
+        error: {
+          code: ERROR_CODES.EMAIL_DELIVERY_FAILED,
+        },
+      });
+      expect(JSON.stringify(failedRegRes.body)).not.toContain(apiKey);
+      expect(JSON.stringify(failedRegRes.body)).not.toContain('Key not found in Brevo');
+      expect(await userRepository.findByNormalizedEmail('brevo.http@example.com')).toBeNull();
+
+      // 2. Successful registration dispatches through Brevo HTTPS API
+      const regRes = await request(app).post('/api/v1/auth/register').send({
+        displayName: 'Brevo User',
+        email: 'brevo.http@example.com',
+        password: 'StrongPassword!1',
+        confirmPassword: 'StrongPassword!1',
+      });
+      expect(regRes.status).toBe(201);
+      expect(dispatchedEmails).toHaveLength(1);
+      expect(dispatchedEmails[0]?.url).toBe(BREVO_TRANSACTIONAL_EMAIL_API_URL);
+      expect(dispatchedEmails[0]?.headers).toMatchObject({
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+      });
+      expect(dispatchedEmails[0]?.body.sender).toEqual({
+        email: 'anti26886@gmail.com',
+        name: 'Voxora',
+      });
+      expect(dispatchedEmails[0]?.body.to).toEqual([
+        {
+          email: 'brevo.http@example.com',
+          name: 'Brevo User',
+        },
+      ]);
+
+      // 3. Resend verification uses Brevo HTTPS API
+      nowMs += 31_000;
+      const resendRes = await request(app)
+        .post('/api/v1/auth/resend-verification')
+        .send({ email: 'brevo.http@example.com' });
+      expect(resendRes.status).toBe(200);
+      expect(dispatchedEmails).toHaveLength(2);
+      const regOtpMatch = dispatchedEmails[1]!.body.textContent.match(
+        /Verification code:\s*(\d{6})/,
+      );
+      expect(regOtpMatch?.[1]).toMatch(/^\d{6}$/);
+
+      // Verify account
+      const verifyRes = await request(app)
+        .post('/api/v1/auth/verify-email')
+        .send({ email: 'brevo.http@example.com', otp: regOtpMatch![1] });
+      expect(verifyRes.status).toBe(200);
+
+      // 4. Forgot-password and resend-password-reset-otp use Brevo HTTPS API and handle 5xx safely
+      const forgotRes = await request(app)
+        .post('/api/v1/auth/forgot-password')
+        .send({ email: 'brevo.http@example.com' });
+      expect(forgotRes.status).toBe(202);
+      expect(dispatchedEmails).toHaveLength(3);
+      expect(dispatchedEmails[2]?.body.subject).toBe('Password reset for Voxora');
+
+      nowMs += 31_000;
+      nextFailureResponse = async () =>
+        new Response(JSON.stringify({ message: 'Internal Brevo error' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      const failedResetResend = await request(app)
+        .post('/api/v1/auth/resend-password-reset-otp')
+        .send({ email: 'brevo.http@example.com' });
+      expect(failedResetResend.status).toBe(503);
+      expect(failedResetResend.body.error.code).toBe(ERROR_CODES.EMAIL_DELIVERY_FAILED);
+
+      const okResetResend = await request(app)
+        .post('/api/v1/auth/resend-password-reset-otp')
+        .send({ email: 'brevo.http@example.com' });
+      expect(okResetResend.status).toBe(202);
+      expect(dispatchedEmails).toHaveLength(4);
+      expect(fetchSpy).toHaveBeenCalledTimes(6);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

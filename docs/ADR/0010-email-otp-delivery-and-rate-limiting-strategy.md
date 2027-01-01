@@ -1,7 +1,9 @@
 # 0010: Email OTP Delivery (Nodemailer + Brevo) and Redis-Backed Auth Rate Limiting
 
-- **Status:** Accepted
+- **Status:** Accepted (Rate Limiting); Transactional Email Transport superseded by [ADR 0014](./0014-brevo-http-api-transactional-email.md)
 - **Date:** 2026-12-30
+
+> **Update Note (2027-01-01):** Transactional email transport was migrated from Nodemailer + Brevo SMTP relay to Brevo's Transactional Email HTTPS API (`BrevoHttpEmailProvider`) per [ADR 0014](./0014-brevo-http-api-transactional-email.md) because Render Free blocks outbound SMTP ports (`25`, `465`, `587`). All OTP cryptographic/storage guarantees and Redis-backed rate-limiting decisions in this ADR remain unchanged and accepted.
 
 ## Context / Problem
 

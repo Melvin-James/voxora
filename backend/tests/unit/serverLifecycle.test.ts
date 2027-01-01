@@ -38,10 +38,7 @@ function createBaseRawEnv(
     REFRESH_TOKEN_HMAC_SECRET: 'lifecycle-test-refresh-secret-at-least-32-ch',
     OTP_HMAC_SECRET: 'lifecycle-test-otp-secret-at-least-32-chars',
     CSRF_HMAC_SECRET: 'lifecycle-test-csrf-secret-at-least-32-chars',
-    SMTP_HOST: 'smtp-relay.brevo.com',
-    SMTP_PORT: '587',
-    SMTP_USER: 'test-smtp-user',
-    SMTP_PASS: 'test-smtp-pass',
+    BREVO_API_KEY: 'test-brevo-api-key',
     EMAIL_FROM_NAME: 'Voxora',
     EMAIL_FROM_ADDRESS: 'anti26886@gmail.com',
   };
