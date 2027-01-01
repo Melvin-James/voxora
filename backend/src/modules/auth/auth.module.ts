@@ -1,7 +1,7 @@
 import type { Router } from 'express';
 import type { AppEnv } from '../../config/env.js';
 import type { VoxoraRedisClient } from '../../database/redis/redisClient.js';
-import { BrevoSmtpEmailProvider } from '../../infrastructure/email/brevoSmtpEmailProvider.js';
+import { BrevoHttpEmailProvider } from '../../infrastructure/email/brevoHttpEmailProvider.js';
 import type { EmailProvider } from '../../infrastructure/email/email.types.js';
 import { MockEmailProvider } from '../../infrastructure/email/mockEmailProvider.js';
 import type { AppLogger } from '../../infrastructure/logger/logger.js';
@@ -88,11 +88,18 @@ export function createAuthModule(options: CreateAuthModuleOptions): AuthModule {
         })
       : new InMemoryTokenRevocationStore());
 
-  const emailProvider: EmailProvider =
-    options.emailProvider ??
-    (env.email
-      ? new BrevoSmtpEmailProvider({ config: env.email, logger })
-      : new MockEmailProvider());
+  let emailProvider: EmailProvider;
+  if (options.emailProvider) {
+    emailProvider = options.emailProvider;
+  } else if (env.email) {
+    emailProvider = new BrevoHttpEmailProvider({ config: env.email, logger });
+  } else if (env.nodeEnv === 'production' || env.nodeEnv === 'development') {
+    throw new Error(
+      'Brevo HTTP email configuration (BREVO_API_KEY, EMAIL_FROM_NAME, EMAIL_FROM_ADDRESS) is required',
+    );
+  } else {
+    emailProvider = new MockEmailProvider();
+  }
 
   const nowMsFn = options.nowFn ? () => options.nowFn!().getTime() : undefined;
 

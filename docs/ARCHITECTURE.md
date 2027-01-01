@@ -12,18 +12,18 @@ Voxora is structured as a TypeScript full-stack web application with explicit cl
 - **Backend (`backend/`):** Node.js + Express 5 + Socket.IO modular monolith server, planned for deployment on **Render**.
 - **Primary Durable Database:** **MongoDB Atlas** accessed through **Mongoose** ([ADR 0001](./ADR/0001-mongodb-access-layer-mongoose.md)).
 - **Redis & Background Jobs:** Managed Upstash Redis accessed via **`node-redis`** ([ADR 0002](./ADR/0002-redis-client-node-redis.md)) for centralized rate limiting, immediate JWT revocation, temporary email OTP challenges ([ADR 0011](./ADR/0011-redis-temporary-email-otp-storage.md)), and single-use password-reset grants ([ADR 0012](./ADR/0012-password-reset-otp-and-grant-strategy.md)), plus **BullMQ** using BullMQ's `node-redis` adapter ([ADR 0003](./ADR/0003-background-job-processing-bullmq.md)).
-- **Transactional Email:** **Nodemailer** over **Brevo SMTP relay** (`smtp-relay.brevo.com:587`, STARTTLS) isolated behind the `EmailProvider` abstraction ([ADR 0010](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)).
+- **Transactional Email:** **Brevo Transactional Email HTTPS API v3** (`POST https://api.brevo.com/v3/smtp/email` via Node.js native `fetch` + `AbortSignal.timeout`) isolated behind the `EmailProvider` abstraction ([ADR 0014](./ADR/0014-brevo-http-api-transactional-email.md)).
 
 ## Modular Monolith Backend Architecture
 
 Layout under `backend/src/`:
 
-- `config/env.ts` — Zod-validated startup configuration (HTTP, CORS, MongoDB, Redis, JWT/OTP/CSRF/Cookie, Brevo SMTP, and rate-limit settings).
+- `config/env.ts` — Zod-validated startup configuration (HTTP, CORS, MongoDB, Redis, JWT/OTP/CSRF/Cookie, Brevo HTTPS API email, and rate-limit settings).
 - `common/` — HTTP constants, centralized API routes & error codes, typed `AppError` hierarchy (`UnauthorizedError`, `ForbiddenError`, `ConflictError`, `TooManyRequestsError`, `ServiceUnavailableError`), standardized `sendSuccess`/`sendError` envelopes, email normalization/masking utilities, and Zod `validateRequest` middleware.
 - `database/` — `mongooseClient.ts` and `redisClient.ts` (Upstash TLS-compatible `node-redis` lifecycle & readiness probes).
 - `infrastructure/`:
-  - `logger/` — Pino structured logger redacting credentials, cookies, tokens, OTPs, SMTP secrets, and chat message contents.
-  - `email/` — `EmailProvider` contract, HTML/plain-text Voxora OTP template, `BrevoSmtpEmailProvider`, and `MockEmailProvider`.
+  - `logger/` — Pino structured logger redacting credentials, cookies, tokens, OTPs, Brevo API keys, email content, and chat message contents.
+  - `email/` — `EmailProvider` contract, HTML/plain-text Voxora OTP template, `BrevoHttpEmailProvider`, and `MockEmailProvider`.
   - `rateLimit/` — Atomic Lua `RedisRateLimiter` (`node-redis`), bounded `InMemoryRateLimiter` (non-prod unconfigured Redis only), Express `createRateLimitMiddleware` (IP + normalized email + user buckets with `Retry-After`), and `SocketRateLimiter` (handshake IP, per-user, per-socket).
   - `queue/` — BullMQ `node-redis` connection factory, worker lifecycle registry (`createBullMQWorker`, `closeBullMQWorkers`), and `vote-reconciliation` recovery jobs.
   - `socket/` — Authenticated Socket.IO server (`createSocketServer`, `100kb` payload limit) enforcing origin checks, shared `TokenService` JWT + Redis revocation + authoritative `authVersion` verification, event/chat rate limits, membership-checked `room:join`/`room:leave`, visibility-filtered `poll:results:updated` broadcasts, real-time `chat:*` messaging/typing/presence handlers, and multi-tab `user:{userId}` room eviction.
@@ -65,7 +65,8 @@ Layout under `frontend/src/`:
 - [Authentication Implementation Report](./reports/AUTH_IMPLEMENTATION_REPORT.md)
 - [ADR 0008 — Cross-Origin Auth & CSRF](./ADR/0008-cross-origin-authentication-and-csrf-strategy.md)
 - [ADR 0009 — Vote Acknowledgement & Durability Strategy](./ADR/0009-vote-acknowledgement-and-durability-strategy.md)
-- [ADR 0010 — Email OTP Delivery & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
+- [ADR 0010 — Email OTP Security & Rate Limiting](./ADR/0010-email-otp-delivery-and-rate-limiting-strategy.md)
 - [ADR 0011 — Redis Temporary Email OTP Storage](./ADR/0011-redis-temporary-email-otp-storage.md)
 - [ADR 0012 — Password Reset OTP Isolation & Grant Strategy](./ADR/0012-password-reset-otp-and-grant-strategy.md)
 - [ADR 0013 — Room Code Generation, Membership Transactions & Owner Leave](./ADR/0013-room-membership-transactions-and-owner-leave-strategy.md)
+- [ADR 0014 — Brevo Transactional Email HTTPS API](./ADR/0014-brevo-http-api-transactional-email.md)

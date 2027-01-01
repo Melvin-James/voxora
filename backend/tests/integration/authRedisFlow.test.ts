@@ -1,4 +1,3 @@
-import type { Transporter } from 'nodemailer';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -9,7 +8,10 @@ import {
   disconnectRedis,
   type VoxoraRedisClient,
 } from '../../src/database/redis/redisClient.js';
-import { BrevoSmtpEmailProvider } from '../../src/infrastructure/email/brevoSmtpEmailProvider.js';
+import {
+  BrevoHttpEmailProvider,
+  type FetchFn,
+} from '../../src/infrastructure/email/brevoHttpEmailProvider.js';
 import { createLogger } from '../../src/infrastructure/logger/logger.js';
 import { createAuthModule } from '../../src/modules/auth/auth.module.js';
 import {
@@ -92,31 +94,43 @@ describe('Auth HTTP + Real Redis + Brevo Provider Integration', () => {
 
     const sentMailPayloads: Array<{ to: string; text: string; html: string }> = [];
     let failNextEmail = false;
-    const fakeTransporter = {
-      verify: vi.fn().mockResolvedValue(true),
-      sendMail: vi.fn(async (mail: { to: string; text: string; html: string }) => {
-        if (failNextEmail) {
-          failNextEmail = false;
-          throw Object.assign(new Error('Brevo SMTP transient failure'), { code: 'ETIMEDOUT' });
-        }
-        sentMailPayloads.push(mail);
-        return { messageId: `brevo-int-${sentMailPayloads.length}` };
-      }),
-    } as unknown as Transporter;
+    const fetchFn = vi.fn<FetchFn>(async (_url, init) => {
+      if (failNextEmail) {
+        failNextEmail = false;
+        throw Object.assign(
+          new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+          {
+            code: 'ETIMEDOUT',
+          },
+        );
+      }
 
-    const emailProvider = new BrevoSmtpEmailProvider({
+      const parsed = JSON.parse(String(init?.body)) as {
+        to: Array<{ email: string }>;
+        textContent: string;
+        htmlContent: string;
+      };
+      sentMailPayloads.push({
+        to: parsed.to[0]!.email,
+        text: parsed.textContent,
+        html: parsed.htmlContent,
+      });
+
+      return new Response(JSON.stringify({ messageId: `brevo-int-${sentMailPayloads.length}` }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const emailProvider = new BrevoHttpEmailProvider({
       config: {
-        smtpHost: 'smtp-relay.brevo.com',
-        smtpPort: 587,
-        smtpUser: 'brevo-test-user',
-        smtpPass: 'brevo-test-pass',
+        brevoApiKey: 'brevo-test-api-key',
         fromName: 'Voxora',
         fromAddress: 'anti26886@gmail.com',
-        connectionTimeoutMs: 5000,
-        socketTimeoutMs: 5000,
+        requestTimeoutMs: 5000,
       },
       logger,
-      transporter: fakeTransporter,
+      fetchFn,
     });
 
     const activeRedis =

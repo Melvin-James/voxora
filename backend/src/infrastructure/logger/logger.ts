@@ -1,20 +1,26 @@
-import pino, { type Logger } from 'pino';
+import pino, { type DestinationStream, type Logger } from 'pino';
 
 export interface LoggerOptions {
   appName: string;
   level: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
+  destination?: DestinationStream;
 }
 
 export function createLogger(options: LoggerOptions): Logger {
-  return pino({
+  const pinoOptions: pino.LoggerOptions = {
     name: options.appName,
     level: options.level,
     redact: {
       paths: [
+        'apiKey',
+        'brevoApiKey',
+        'htmlContent',
+        'textContent',
         'req.headers.authorization',
         'req.headers.cookie',
         'req.headers["x-csrf-token"]',
         'req.headers["x-api-key"]',
+        'req.headers["api-key"]',
         'req.body.password',
         'req.body.confirmPassword',
         'req.body.otp',
@@ -35,7 +41,11 @@ export function createLogger(options: LoggerOptions): Logger {
         '*.refreshTokenHash',
         '*.csrfToken',
         '*.secret',
-        '*.smtpPass',
+        '*.apiKey',
+        '*.brevoApiKey',
+        '*.headers["api-key"]',
+        '*.htmlContent',
+        '*.textContent',
         '*.pass',
         '*.mongodbUri',
         '*.redisUrl',
@@ -44,7 +54,9 @@ export function createLogger(options: LoggerOptions): Logger {
       ],
       censor: '[REDACTED]',
     },
-  });
+  };
+
+  return options.destination ? pino(pinoOptions, options.destination) : pino(pinoOptions);
 }
 
 export type AppLogger = Logger;
