@@ -15,7 +15,7 @@ All capabilities listed below are verified directly against the current reposito
 ### Authentication & Sessions
 
 - User registration with strict password policy enforcement and Argon2id hashing
-- Mandatory 6-digit email OTP verification via Brevo SMTP relay before account activation
+- Mandatory 6-digit email OTP verification via Brevo Transactional Email HTTPS API before account activation
 - Redis-backed temporary OTP challenges (`600s` TTL, `5` max attempts, `60s` resend cooldown, `5` max resends per window)
 - Full forgot-password and password-reset flow (`password_reset` purpose-isolated OTP -> single-use SHA-256 Redis reset grant with `300s` TTL -> atomic password hash update & `authVersion` increment -> immediate session revocation)
 - Short-lived (`15m`) HS256 JWT access tokens held strictly in frontend Redux memory (never `localStorage` or `sessionStorage`)
@@ -75,7 +75,7 @@ Verified directly against [backend/package.json](backend/package.json) and [fron
 | **Backend**                   | Node.js (`>=22.12.0` required by project setup & MSW v3), TypeScript `~6.0`, Express `5.3`, `cookie-parser`, `cors`, `helmet`, Zod `4.6`, Pino `10.4` + `pino-http`                                                                                                                         |
 | **Database & Caching**        | MongoDB Atlas via Mongoose `9.13` ([ADR 0001](docs/ADR/0001-mongodb-access-layer-mongoose.md)), Redis / Upstash Redis via `redis` (`node-redis`) `6.4` ([ADR 0002](docs/ADR/0002-redis-client-node-redis.md)), BullMQ `6.9` ([ADR 0003](docs/ADR/0003-background-job-processing-bullmq.md)) |
 | **Real-Time Communication**   | Socket.IO `4.8.4` (server) & Socket.IO Client `4.8.4` (frontend)                                                                                                                                                                                                                            |
-| **Authentication & Security** | `argon2` (`Argon2id`), `jose` (`HS256` JWTs), `node:crypto` HMAC-SHA256 & CSPRNG, `nodemailer` (`Brevo SMTP relay STARTTLS`)                                                                                                                                                                |
+| **Authentication & Security** | `argon2` (`Argon2id`), `jose` (`HS256` JWTs), `node:crypto` HMAC-SHA256 & CSPRNG, Brevo Transactional Email HTTPS API (`POST https://api.brevo.com/v3/smtp/email` via Node.js native `fetch` + `AbortSignal.timeout`) |
 | **Testing**                   | Vitest `5.1`, Supertest `7.3`, React Testing Library `16.3`, `@testing-library/jest-dom`, `@testing-library/user-event`, MSW `3.0` (`msw/node`), `jsdom`, Playwright `1.66` (Chromium)                                                                                                      |
 | **Development Tools**         | `tsx`, ESLint `10.17` (`typescript-eslint`, `eslint-config-prettier`), Prettier `3.10`                                                                                                                                                                                                      |
 
@@ -101,7 +101,7 @@ flowchart LR
 
     Mongo["MongoDB Atlas (Replica Set)<br/>users · refresh_sessions · rooms · room_members<br/>polls · votes · messages"]
     Redis["Redis / Upstash (node-redis)<br/>OTPs · Password Reset Grants · JWT Revocation<br/>Rate Limits · Poll Results Hash · Presence · Typing · BullMQ"]
-    Brevo["Brevo SMTP Relay<br/>(STARTTLS Port 587)"]
+    Brevo["Brevo Transactional Email HTTPS API<br/>(api.brevo.com/v3/smtp/email · HTTPS 443)"]
 
     Browser -->|"HTTPS + HttpOnly Refresh/CSRF Cookies + Bearer JWT"| AuthGuard --> API
     Browser --- SocketClient
@@ -190,7 +190,7 @@ voxora/
 - **Node.js `>=22.12.0`** and **npm `>=10`** (verified locally on Node `v22.24.0` / npm `10.9.9`; required for MSW v3 ESM execution — note that neither `package.json` enforces `"engines"`).
 - **MongoDB Replica Set (`MONGODB_URI`):** Required when `NODE_ENV=development` or `production`. Room creation/leave and vote submission use multi-document ACID transactions (`runInMongoTransaction`), which require a MongoDB replica-set deployment such as **MongoDB Atlas** (a standalone local `mongod` without replica-set initialization will fail transactional writes).
 - **Redis / Upstash Redis (`REDIS_URL`):** Mandatory in `production`. Optional in `development` (omitting `REDIS_URL` disables BullMQ reconciliation and switches OTP/rate-limit/ephemeral stores to in-memory implementations; if `REDIS_URL` is configured, Redis must be reachable or auth/rate-limited paths fail closed with `503`). **A running local or test Redis instance** (default `redis://127.0.0.1:6379`) is required to run the backend `npm run test` integration suites (`redisOtpStore`, `redisVoteResults`, `redisChatState`, `authRedisFlow`).
-- **Brevo SMTP Account:** Required in `development` and `production` (`SMTP_*` and `EMAIL_*` variables) with a verified sender email for sending OTP verification and password-reset emails.
+- **Brevo Account (HTTPS API):** Required in `development` and `production` (`BREVO_API_KEY`, `EMAIL_FROM_NAME`, `EMAIL_FROM_ADDRESS`) with a verified sender email for sending OTP verification and password-reset emails over HTTPS (`443`, compatible with Render Free).
 - **Playwright Chromium Binaries:** Required when running `npm run test:e2e` in `frontend/`.
 
 ---
@@ -232,7 +232,7 @@ Edit `backend/.env` with:
 - Your MongoDB Atlas replica-set URI (`MONGODB_URI`)
 - Your Redis/Upstash connection URI (`REDIS_URL`, e.g., `redis://127.0.0.1:6379` locally or `rediss://...` for Upstash)
 - Four distinct random secrets of at least 32 characters for `JWT_ACCESS_SECRET`, `REFRESH_TOKEN_HMAC_SECRET`, `OTP_HMAC_SECRET`, and `CSRF_HMAC_SECRET`
-- Valid Brevo SMTP credentials (`SMTP_USER`, your Brevo **SMTP Key** as `SMTP_PASS`, and your verified `EMAIL_FROM_ADDRESS`)
+- Valid Brevo HTTPS API credentials (`BREVO_API_KEY` from Brevo **SMTP & API -> API Keys**, and your verified `EMAIL_FROM_ADDRESS`)
 
 ### 5. Configure frontend environment variables (optional locally)
 
@@ -271,7 +271,7 @@ Open Vite's local URL (typically `http://localhost:5173`, matching the default `
 
 Templates are provided in [backend/.env.example](backend/.env.example) and [frontend/.env.example](frontend/.env.example). Every variable below is verified directly against [backend/src/config/env.ts](backend/src/config/env.ts) and [frontend/src/app/config/env.ts](frontend/src/app/config/env.ts).
 
-> **Security Rule:** Never commit `.env` files, API keys, SMTP passwords, or HMAC/JWT secrets, and **never** put backend secrets into `VITE_*` variables (Vite inlines every `VITE_*` variable into public browser bundles).
+> **Security Rule:** Never commit `.env` files, Brevo API keys, or HMAC/JWT secrets, and **never** put backend secrets into `VITE_*` variables (Vite inlines every `VITE_*` variable into public browser bundles).
 
 ### Backend Core & Database Variables
 
@@ -307,18 +307,16 @@ Templates are provided in [backend/.env.example](backend/.env.example) and [fron
 | `COOKIE_SAME_SITE`            | `lax` \| `none` \| `strict` (cookies always `Secure: true` in prod) | Default `none` (prod) / `lax` (dev/test) | Public      | `lax`                         |
 | `COOKIE_DOMAIN`               | Optional domain attribute for auth cookies                          | Optional                                 | Public      | `.voxora.example.com`         |
 
-### Backend Brevo SMTP Variables
+### Backend Brevo Transactional Email Variables (HTTPS API)
 
-| Variable                     | Purpose                                                           | Requirement                | Sensitivity     | Safe Example Placeholder       |
-| ---------------------------- | ----------------------------------------------------------------- | -------------------------- | --------------- | ------------------------------ |
-| `SMTP_HOST`                  | Brevo SMTP relay host (`gmail.com` hosts are rejected at startup) | **Required** in dev & prod | Public          | `smtp-relay.brevo.com`         |
-| `SMTP_PORT`                  | SMTP port (`1`–`65535`; STARTTLS on `587`)                        | **Required** in dev & prod | Public          | `587`                          |
-| `SMTP_USER`                  | Brevo SMTP login                                                  | **Required** in dev & prod | Config / Secret | `<brevo-login>@smtp-brevo.com` |
-| `SMTP_PASS`                  | Brevo SMTP key (not a Brevo REST API v3 key)                      | **Required** in dev & prod | **Secret**      | `<brevo-smtp-key>`             |
-| `EMAIL_FROM_NAME`            | Outgoing sender display name                                      | **Required** in dev & prod | Public          | `Voxora`                       |
-| `EMAIL_FROM_ADDRESS`         | Brevo-verified sender email address                               | **Required** in dev & prod | Public          | `sender@example.com`           |
-| `SMTP_CONNECTION_TIMEOUT_MS` | SMTP TCP connection timeout (`1000`–`60000`ms)                    | Default `10000`            | Public          | `10000`                        |
-| `SMTP_SOCKET_TIMEOUT_MS`     | SMTP socket inactivity timeout (`1000`–`60000`ms)                 | Default `15000`            | Public          | `15000`                        |
+| Variable               | Purpose                                                                          | Requirement                | Sensitivity | Safe Example Placeholder |
+| ---------------------- | -------------------------------------------------------------------------------- | -------------------------- | ----------- | ------------------------ |
+| `BREVO_API_KEY`        | Brevo REST API v3 key sent in `api-key` header (NOT an SMTP key or `VITE_*` var) | **Required** in dev & prod | **Secret**  | `<brevo-api-key>`        |
+| `EMAIL_FROM_NAME`      | Outgoing sender display name                                                     | **Required** in dev & prod | Public      | `Voxora`                 |
+| `EMAIL_FROM_ADDRESS`   | Brevo-verified sender email address                                              | **Required** in dev & prod | Public      | `sender@example.com`     |
+| `BREVO_API_TIMEOUT_MS` | HTTPS request timeout (`1000`–`60000`ms via `AbortSignal.timeout`)               | Default `10000`            | Public      | `10000`                  |
+
+> **Why HTTPS API instead of SMTP:** Render Free blocks outbound SMTP ports `25`, `465`, and `587` (`ETIMEDOUT` connection timeouts). Communicating with `https://api.brevo.com/v3/smtp/email` over HTTPS (`443`) works cleanly on Render Free. See [backend/README.md](backend/README.md#brevo-https-api-email--production-deployment-guide) for full Brevo API key, Render deployment, verification, and error troubleshooting steps.
 
 ### Backend Rate Limiting Variables
 
@@ -480,17 +478,18 @@ Implemented security controls verified in code:
 - **CSRF & CORS:** Strict `CORS_ORIGIN` allowlist (no wildcard `*`) with `credentials: true`; cookie-authenticated auth mutations verify both `Origin`/`Referer` allowlist and constant-time HMAC parity between `X-CSRF-Token` and the signed `HttpOnly` `voxora_csrf` cookie.
 - **Input validation & HTTP hardening:** `helmet()`, `100kb` JSON/urlencoded body limits, Mongoose `strictQuery: true`, explicit Zod `z.strictObject` validation on params/query/body and Socket.IO payloads (`formatZodIssues`), and central `AppError` mapping preventing internal database leakage.
 - **Rate limiting:** Atomic Redis Lua rate limits (`RATE_LIMIT_FAIL_MODE=closed` in production) across HTTP auth, room, poll, voting, and chat endpoints as well as Socket.IO handshakes, per-user events, and per-socket events.
-- **Safe logging:** Pino redacts authorization headers, cookies, CSRF headers/tokens, passwords, password hashes, OTPs, reset tokens, chat message contents, SMTP credentials, and database/Redis URIs (`censor: '[REDACTED]'`).
+- **Safe logging:** Pino redacts authorization headers, cookies, CSRF headers/tokens, passwords, password hashes, OTPs, reset tokens, chat message contents, Brevo `api-key` headers / `apiKey` fields, email HTML/text content, and database/Redis URIs (`censor: '[REDACTED]'`).
 
 ---
 
 ## Troubleshooting
 
 - **Backend fails immediately on startup (`Invalid environment configuration`):**
-  - Check `backend/.env` for required `PORT`, `CORS_ORIGIN`, `MONGODB_URI`, 32+ character auth secrets (`JWT_ACCESS_SECRET`, `REFRESH_TOKEN_HMAC_SECRET`, `OTP_HMAC_SECRET`, `CSRF_HMAC_SECRET`), and SMTP settings.
-  - Ensure `SMTP_HOST` is not a Gmail SMTP domain (`smtp-relay.brevo.com` is expected) and `CORS_ORIGIN` does not contain `*`.
+  - Check `backend/.env` for required `PORT`, `CORS_ORIGIN`, `MONGODB_URI`, 32+ character auth secrets (`JWT_ACCESS_SECRET`, `REFRESH_TOKEN_HMAC_SECRET`, `OTP_HMAC_SECRET`, `CSRF_HMAC_SECRET`), and Brevo HTTPS settings (`BREVO_API_KEY`, `EMAIL_FROM_NAME`, `EMAIL_FROM_ADDRESS`).
+  - Ensure `CORS_ORIGIN` does not contain `*` and `EMAIL_FROM_ADDRESS` is a valid email address.
 - **OTP email delivery fails (`503 EMAIL_DELIVERY_FAILED`):**
-  - Confirm `EMAIL_FROM_ADDRESS` is verified in Brevo Senders and `SMTP_PASS` is a Brevo **SMTP Key** (not a Brevo REST API v3 key).
+  - Confirm `EMAIL_FROM_ADDRESS` is verified in Brevo Senders and `BREVO_API_KEY` is a valid Brevo **API Key** (from **SMTP & API -> API Keys**, not an SMTP key).
+  - Inspect backend logs for `provider: "brevo-http"`, `errorCategory` (`authentication_failed`, `bad_request`, `rate_limited`, `provider_error`, `timeout`, `network_error`, `invalid_configuration`, `invalid_response`), and `httpStatus`.
 - **Room creation, leaving, or voting fails with MongoDB transaction errors:**
   - Verify `MONGODB_URI` targets a **MongoDB replica set** (e.g., MongoDB Atlas). Multi-document ACID transactions fail on standalone single-node `mongod` instances without replica set initialization.
 - **Backend integration tests fail in `beforeAll` or auth endpoints return `503 SERVICE_UNAVAILABLE`:**

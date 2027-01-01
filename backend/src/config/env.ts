@@ -36,26 +36,6 @@ function createPositiveIntSchema(name: string, min: number, max: number, default
     });
 }
 
-const optionalPortSchema = z
-  .unknown()
-  .optional()
-  .transform((value, ctx) => {
-    if (value === undefined || value === null || String(value).trim() === '') {
-      return undefined;
-    }
-
-    const parsed = Number(String(value).trim());
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'SMTP_PORT must be an integer between 1 and 65535',
-      });
-      return z.NEVER;
-    }
-
-    return parsed;
-  });
-
 const trustProxySchema = z
   .unknown()
   .optional()
@@ -127,14 +107,6 @@ const optionalSecretSchema = (name: string) =>
     z.string().trim().min(32, `${name} must be at least 32 characters`).optional(),
   );
 
-const smtpHostSchema = optionalNonEmptyString.refine((host) => {
-  if (!host) {
-    return true;
-  }
-  const normalized = host.toLowerCase();
-  return !normalized.includes('gmail.com') && !normalized.includes('googlemail.com');
-}, 'SMTP_HOST must not use Gmail SMTP; use Brevo SMTP relay (smtp-relay.brevo.com)');
-
 const emailFromAddressSchema = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.string().trim().email('EMAIL_FROM_ADDRESS must be a valid email address').optional(),
@@ -191,19 +163,10 @@ const rawEnvSchema = z.object({
   COOKIE_SAME_SITE: optionalCookieSameSiteSchema,
   COOKIE_DOMAIN: optionalNonEmptyString,
 
-  SMTP_HOST: smtpHostSchema,
-  SMTP_PORT: optionalPortSchema,
-  SMTP_USER: optionalNonEmptyString,
-  SMTP_PASS: optionalNonEmptyString,
+  BREVO_API_KEY: optionalNonEmptyString,
   EMAIL_FROM_NAME: optionalNonEmptyString,
   EMAIL_FROM_ADDRESS: emailFromAddressSchema,
-  SMTP_CONNECTION_TIMEOUT_MS: createPositiveIntSchema(
-    'SMTP_CONNECTION_TIMEOUT_MS',
-    1000,
-    60000,
-    10000,
-  ),
-  SMTP_SOCKET_TIMEOUT_MS: createPositiveIntSchema('SMTP_SOCKET_TIMEOUT_MS', 1000, 60000, 15000),
+  BREVO_API_TIMEOUT_MS: createPositiveIntSchema('BREVO_API_TIMEOUT_MS', 1000, 60000, 10000),
 
   RATE_LIMIT_FAIL_MODE: rateLimitFailModeSchema,
   RATE_LIMIT_REGISTER_IP_MAX: createPositiveIntSchema('RATE_LIMIT_REGISTER_IP_MAX', 1, 1000, 5),
@@ -492,14 +455,7 @@ const rawEnvSchema = z.object({
   ),
 });
 
-const EMAIL_REQUIRED_KEYS = [
-  'SMTP_HOST',
-  'SMTP_PORT',
-  'SMTP_USER',
-  'SMTP_PASS',
-  'EMAIL_FROM_NAME',
-  'EMAIL_FROM_ADDRESS',
-] as const;
+const EMAIL_REQUIRED_KEYS = ['BREVO_API_KEY', 'EMAIL_FROM_NAME', 'EMAIL_FROM_ADDRESS'] as const;
 
 const AUTH_SECRET_KEYS = [
   'JWT_ACCESS_SECRET',
@@ -560,7 +516,7 @@ function collectConditionalEnvIssues(
         if (!hasNonEmptyValue(rawEnv[key])) {
           issues.push({
             variable: key,
-            message: `${key} is required when partial SMTP email configuration is provided`,
+            message: `${key} is required when partial Brevo email configuration is provided`,
           });
         }
       }
@@ -600,14 +556,10 @@ export class EnvValidationError extends Error {
 }
 
 export interface EmailEnvConfig {
-  smtpHost: string;
-  smtpPort: number;
-  smtpUser: string;
-  smtpPass: string;
+  brevoApiKey: string;
   fromName: string;
   fromAddress: string;
-  connectionTimeoutMs: number;
-  socketTimeoutMs: number;
+  requestTimeoutMs: number;
 }
 
 export interface RateLimitRuleConfig {
@@ -700,12 +652,7 @@ export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv 
   const isProd = parsed.NODE_ENV === 'production';
 
   const hasAllEmailConfig =
-    parsed.SMTP_HOST &&
-    parsed.SMTP_PORT !== undefined &&
-    parsed.SMTP_USER &&
-    parsed.SMTP_PASS &&
-    parsed.EMAIL_FROM_NAME &&
-    parsed.EMAIL_FROM_ADDRESS;
+    parsed.BREVO_API_KEY && parsed.EMAIL_FROM_NAME && parsed.EMAIL_FROM_ADDRESS;
 
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -739,14 +686,10 @@ export function validateEnv(rawEnv: Record<string, string | undefined>): AppEnv 
     ...(hasAllEmailConfig
       ? {
           email: {
-            smtpHost: parsed.SMTP_HOST!,
-            smtpPort: parsed.SMTP_PORT!,
-            smtpUser: parsed.SMTP_USER!,
-            smtpPass: parsed.SMTP_PASS!,
+            brevoApiKey: parsed.BREVO_API_KEY!,
             fromName: parsed.EMAIL_FROM_NAME!,
             fromAddress: parsed.EMAIL_FROM_ADDRESS!,
-            connectionTimeoutMs: parsed.SMTP_CONNECTION_TIMEOUT_MS,
-            socketTimeoutMs: parsed.SMTP_SOCKET_TIMEOUT_MS,
+            requestTimeoutMs: parsed.BREVO_API_TIMEOUT_MS,
           },
         }
       : {}),

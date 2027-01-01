@@ -9,16 +9,13 @@ const validAuthSecrets = {
 };
 
 const validBrevoEmailConfig = {
-  SMTP_HOST: 'smtp-relay.brevo.com',
-  SMTP_PORT: '587',
-  SMTP_USER: 'brevo-login@smtp-brevo.com',
-  SMTP_PASS: 'xsmtpsib-test-smtp-key-value',
+  BREVO_API_KEY: 'xkeysib-test-brevo-api-key-value',
   EMAIL_FROM_NAME: 'Voxora',
   EMAIL_FROM_ADDRESS: 'anti26886@gmail.com',
 };
 
 describe('validateEnv', () => {
-  it('parses valid test environment variables without requiring DB, Redis, or SMTP in test mode', () => {
+  it('parses valid test environment variables without requiring DB, Redis, or Brevo email config in test mode', () => {
     const env = validateEnv({
       NODE_ENV: 'test',
       PORT: '4000',
@@ -40,7 +37,7 @@ describe('validateEnv', () => {
     expect(env.rateLimit.failMode).toBe('closed');
   });
 
-  it('parses development config with auth secrets, Brevo SMTP config, and database URIs', () => {
+  it('parses development config with auth secrets, Brevo HTTP config, and database URIs', () => {
     const env = validateEnv({
       NODE_ENV: 'development',
       PORT: '5000',
@@ -50,20 +47,17 @@ describe('validateEnv', () => {
       REDIS_URL: 'rediss://default:secret@redis.example.com:6379',
       ...validAuthSecrets,
       ...validBrevoEmailConfig,
+      BREVO_API_TIMEOUT_MS: '12000',
     });
 
     expect(env.port).toBe(5000);
     expect(env.trustProxy).toBe(1);
     expect(env.corsOrigins).toEqual(['http://localhost:5173', 'https://preview.voxora.example']);
     expect(env.email).toEqual({
-      smtpHost: 'smtp-relay.brevo.com',
-      smtpPort: 587,
-      smtpUser: 'brevo-login@smtp-brevo.com',
-      smtpPass: 'xsmtpsib-test-smtp-key-value',
+      brevoApiKey: 'xkeysib-test-brevo-api-key-value',
       fromName: 'Voxora',
       fromAddress: 'anti26886@gmail.com',
-      connectionTimeoutMs: 10000,
-      socketTimeoutMs: 15000,
+      requestTimeoutMs: 12000,
     });
   });
 
@@ -81,6 +75,12 @@ describe('validateEnv', () => {
     expect(prodEnv.auth.cookieSecure).toBe(true);
     expect(prodEnv.auth.cookieSameSite).toBe('none');
     expect(prodEnv.rateLimit.failMode).toBe('closed');
+    expect(prodEnv.email).toEqual({
+      brevoApiKey: 'xkeysib-test-brevo-api-key-value',
+      fromName: 'Voxora',
+      fromAddress: 'anti26886@gmail.com',
+      requestTimeoutMs: 10000,
+    });
 
     expect(() =>
       validateEnv({
@@ -114,7 +114,7 @@ describe('validateEnv', () => {
     ).toThrow(/CORS_ORIGIN/);
   });
 
-  it('requires PORT, CORS_ORIGIN, MONGODB_URI, auth secrets, and SMTP config in development', () => {
+  it('requires PORT, CORS_ORIGIN, MONGODB_URI, auth secrets, and Brevo HTTP email config in development', () => {
     let caught: unknown;
     try {
       validateEnv({
@@ -130,11 +130,12 @@ describe('validateEnv', () => {
     expect(message).toMatch(/CORS_ORIGIN/);
     expect(message).toMatch(/MONGODB_URI/);
     expect(message).toMatch(/JWT_ACCESS_SECRET/);
-    expect(message).toMatch(/SMTP_HOST/);
+    expect(message).toMatch(/BREVO_API_KEY/);
+    expect(message).toMatch(/EMAIL_FROM_NAME/);
     expect(message).toMatch(/EMAIL_FROM_ADDRESS/);
   });
 
-  it('requires MONGODB_URI and REDIS_URL in production', () => {
+  it('requires BREVO_API_KEY, MONGODB_URI, and REDIS_URL in production', () => {
     expect(() =>
       validateEnv({
         NODE_ENV: 'production',
@@ -144,10 +145,23 @@ describe('validateEnv', () => {
         ...validBrevoEmailConfig,
       }),
     ).toThrow(/MONGODB_URI.*REDIS_URL|REDIS_URL.*MONGODB_URI/);
+
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'production',
+        PORT: '4000',
+        CORS_ORIGIN: 'https://voxora.example.com',
+        MONGODB_URI: 'mongodb+srv://user:pass@cluster.mongodb.net/voxora_prod',
+        REDIS_URL: 'rediss://default:secret@upstash.example.com:6379',
+        ...validAuthSecrets,
+        EMAIL_FROM_NAME: 'Voxora',
+        EMAIL_FROM_ADDRESS: 'anti26886@gmail.com',
+      }),
+    ).toThrow(/BREVO_API_KEY/);
   });
 
-  it('rejects Gmail SMTP host, partial SMTP config, invalid SMTP port, and invalid email address without leaking SMTP_PASS', () => {
-    const secretSmtpPass = 'super-secret-smtp-password-never-expose';
+  it('rejects partial Brevo config, invalid timeout, and invalid sender email without leaking BREVO_API_KEY', () => {
+    const secretBrevoKey = 'xkeysib-super-secret-brevo-key-never-expose';
     let caught: unknown;
 
     try {
@@ -155,12 +169,10 @@ describe('validateEnv', () => {
         NODE_ENV: 'test',
         PORT: '4000',
         CORS_ORIGIN: 'http://localhost:5173',
-        SMTP_HOST: 'smtp.gmail.com',
-        SMTP_PORT: '99999',
-        SMTP_USER: 'someone@gmail.com',
-        SMTP_PASS: secretSmtpPass,
+        BREVO_API_KEY: secretBrevoKey,
         EMAIL_FROM_NAME: 'Voxora',
         EMAIL_FROM_ADDRESS: 'not-an-email',
+        BREVO_API_TIMEOUT_MS: '100',
       });
     } catch (error) {
       caught = error;
@@ -168,19 +180,18 @@ describe('validateEnv', () => {
 
     expect(caught).toBeInstanceOf(EnvValidationError);
     const message = (caught as EnvValidationError).message;
-    expect(message).toMatch(/SMTP_HOST/);
-    expect(message).toMatch(/SMTP_PORT/);
     expect(message).toMatch(/EMAIL_FROM_ADDRESS/);
-    expect(message).not.toContain(secretSmtpPass);
+    expect(message).toMatch(/BREVO_API_TIMEOUT_MS/);
+    expect(message).not.toContain(secretBrevoKey);
 
     expect(() =>
       validateEnv({
         NODE_ENV: 'test',
         PORT: '4000',
         CORS_ORIGIN: 'http://localhost:5173',
-        SMTP_HOST: 'smtp-relay.brevo.com',
+        EMAIL_FROM_ADDRESS: 'sender@example.com',
       }),
-    ).toThrow(/SMTP_PORT/);
+    ).toThrow(/BREVO_API_KEY/);
   });
 
   it('rejects short auth secrets and invalid URI schemes without exposing secret values', () => {

@@ -16,7 +16,7 @@ For complete API standards and security rules, see [PROJECT_SPECIFICATION.md](./
   - Reusable Zod request validation (`backend/src/common/validation/validateRequest.ts`) using strict schemas and storing parsed DTOs on `res.locals.validated`.
   - Centralized 404 forwarding (`notFoundHandler`) and centralized error formatting (`errorHandler`, automatically attaching `Retry-After` on `429` responses).
 - **Validation & DTOs:** Untrusted inputs (`body`, `params`, `query`) and startup configuration are validated with Zod; controllers consume validated Request DTOs and return explicit Response DTOs (`ApiSuccessResponseDto<T>`, `ApiErrorResponseDto`, `UserResponseDto`, `AuthSessionResponseDto`, `RegisterResponseDto`, etc.).
-- **Data Exposure:** Production mode suppresses unexpected internal error details and stack traces; OTP values, password hashes, refresh token hashes, and SMTP credentials are never returned or logged.
+- **Data Exposure:** Production mode suppresses unexpected internal error details and stack traces; OTP values, password hashes, refresh token hashes, and email API credentials are never returned or logged.
 
 ## Authentication, CSRF, Cookies & Rate Limiting
 
@@ -78,7 +78,7 @@ Error response shape:
 
 ### `POST /api/v1/auth/register`
 
-- **Purpose:** Validates registration payload, creates/updates a pending unverified user (`emailVerified: false`) in MongoDB, generates a 6-digit CSPRNG OTP (`10m` TTL), stores its HMAC-SHA256 hash in Redis (`voxora:auth:otp:{userId}`), and sends the verification email via Brevo SMTP relay. **Never** establishes an authenticated session or exposes the OTP. Rolls back newly created pending user state if Redis storage or email delivery fails.
+- **Purpose:** Validates registration payload, creates/updates a pending unverified user (`emailVerified: false`) in MongoDB, generates a 6-digit CSPRNG OTP (`10m` TTL), stores its HMAC-SHA256 hash in Redis (`voxora:auth:otp:{userId}`), and sends the verification email via Brevo Transactional Email HTTPS API. **Never** establishes an authenticated session or exposes the OTP. Rolls back newly created pending user state if Redis storage or email delivery fails.
 - **Request Body (`RegisterRequestDto`):** `{ displayName, email, password, confirmPassword }`
   - `displayName`: 2–50 trimmed chars
   - `email`: valid email, max 254 chars, normalized lowercase
@@ -105,7 +105,7 @@ Error response shape:
 
 #### `POST /api/v1/auth/forgot-password`
 
-- **Purpose:** Initiates password recovery by normalizing email, resolving a verified active account server-side, generating a 6-digit CSPRNG OTP (`purpose: 'password_reset'`, `600s` TTL), storing its HMAC-SHA256 hash in Redis (`voxora:auth:otp:password_reset:{userId}`), and emailing the code via Brevo SMTP (`Password reset for Voxora`). Returns the identical `202 Accepted` envelope for existing, nonexistent, unverified, and suspended emails without leaking `sent`, `maskedEmail`, user ID, or account status (anti-enumeration). Cleans up newly issued challenges if email delivery fails (`503`).
+- **Purpose:** Initiates password recovery by normalizing email, resolving a verified active account server-side, generating a 6-digit CSPRNG OTP (`purpose: 'password_reset'`, `600s` TTL), storing its HMAC-SHA256 hash in Redis (`voxora:auth:otp:password_reset:{userId}`), and emailing the code via Brevo Transactional Email HTTPS API (`Password reset for Voxora`). Returns the identical `202 Accepted` envelope for existing, nonexistent, unverified, and suspended emails without leaking `sent`, `maskedEmail`, user ID, or account status (anti-enumeration). Cleans up newly issued challenges if email delivery fails (`503`).
 - **Auth / Rate Limit:** Public (no CSRF/session required); distinct Redis scopes `rl:auth:forgot-password:ip:*` (`5 / 15m` default) and `rl:auth:forgot-password:email:*` (`3 / 15m` default).
 - **Request Body (`ForgotPasswordRequestDto`):** `{ email }`
 - **Response (`202 Accepted`, `ForgotPasswordResponseDto`):** `{ expiresInSeconds, resendCooldownSeconds }`
@@ -121,7 +121,7 @@ Error response shape:
 
 #### `POST /api/v1/auth/resend-password-reset-otp`
 
-- **Purpose:** Replaces the active `password_reset` OTP challenge (`attempts = 0`, `600s` TTL) subject to independent `60s` cooldown and `5` max resends, sending a new OTP via Brevo SMTP and restoring prior valid state on email delivery failure. Returns identical `202 Accepted` body for nonexistent, unverified, or suspended emails.
+- **Purpose:** Replaces the active `password_reset` OTP challenge (`attempts = 0`, `600s` TTL) subject to independent `60s` cooldown and `5` max resends, sending a new OTP via Brevo HTTPS API and restoring prior valid state on email delivery failure. Returns identical `202 Accepted` body for nonexistent, unverified, or suspended emails.
 - **Auth / Rate Limit:** Public; distinct Redis scopes `rl:auth:resend-password-reset-otp:ip:*` (`5 / 15m` default) and `rl:auth:resend-password-reset-otp:email:*` (`3 / 15m` default).
 - **Request Body (`ResendPasswordResetOtpRequestDto`):** `{ email }`
 - **Response (`202 Accepted`, `ForgotPasswordResponseDto`):** `{ expiresInSeconds, resendCooldownSeconds }`
